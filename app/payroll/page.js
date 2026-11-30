@@ -2258,7 +2258,7 @@ export default function PayrollPage() {
         )}
 
         {tab==='thirteenth' && (
-          <ThirteenthMonthTab supabase={supabase} staff={staff} selectedCutoff={selectedCutoff} savedRuns={savedRuns} setAdjustments={setAdjustments} saveThirteenthMonth={saveThirteenthMonth} showToast={showToast} peso={peso} iStyle={iStyle}/>
+          <ThirteenthMonthTab supabase={supabase} staff={staff} selectedCutoff={selectedCutoff} savedRuns={savedRuns} setAdjustments={setAdjustments} saveThirteenthMonth={saveThirteenthMonth} showToast={showToast} peso={peso} iStyle={iStyle} rateOverrides={rateOverrides}/>
         )}
 
         {tab==='audit' && (
