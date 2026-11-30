@@ -22,10 +22,10 @@ export default function AnnouncementsPage() {
     setLoading(true)
     const [{ data: a }, { data: s }] = await Promise.all([
       supabase.from('announcements').select('*').order('is_pinned',{ascending:false}).order('created_at',{ascending:false}),
-      supabase.from('staff').select('id,first_name,last_name,nickname').order('last_name'),
+      supabase.from('staff').select('id,first_name,last_name,nickname,status').order('last_name'),
     ])
     setAnnouncements(a || [])
-    setStaff(s || [])
+    setStaff((s || []).filter(x => (x.status||'').toLowerCase() !== 'former'))   // don't notify former employees
     setLoading(false)
   }
 
