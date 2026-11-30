@@ -372,6 +372,7 @@ export default function SchedulePage() {
 
   const filteredStaff = staff.filter(s=>{
     if (LEADERSHIP_ROLES.includes(s.role)) return false   // MD / CEO not schedulable
+    if ((s.status||'').toLowerCase() === 'former') return false   // former employees can't be scheduled
     const q=sidebarSearch.toLowerCase()
     return `${s.first_name} ${s.last_name} ${s.nickname||''}`.toLowerCase().includes(q)
   })
@@ -387,7 +388,7 @@ export default function SchedulePage() {
   }
 
   // Shift requirement alert
-  const requiredStaff = staff.filter(s=>s.min_shifts_per_week===5 && !LEADERSHIP_ROLES.includes(s.role))
+  const requiredStaff = staff.filter(s=>s.min_shifts_per_week===5 && !LEADERSHIP_ROLES.includes(s.role) && (s.status||'').toLowerCase()!=='former')
   const shortfall = requiredStaff.map(s=>{
     const count = getStaffWeekShifts(s.id)
     return {...s,count,missing:5-count}
