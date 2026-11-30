@@ -48,7 +48,20 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
   const [applying, setApplying]     = useState(null)
   const [contracts, setContracts]   = useState([])
 
-  useEffect(() => { fetchPastSlips(); fetchContracts() }, [])
+  useEffect(() => { fetchPastSlips(); fetchContracts(); fetchIncludeSetting() }, [])
+
+  // The ticked components are saved to Settings so the Staff Portal's "My 13th Month"
+  // page computes it exactly the same way you do here.
+  async function fetchIncludeSetting() {
+    const { data } = await supabase.from('settings').select('value').eq('key', 'thirteenth_month_components').maybeSingle()
+    if (data?.value) { try { const v = JSON.parse(data.value); if (v && typeof v === 'object') setInclude(prev => ({ ...prev, ...v })) } catch (e) {} }
+  }
+  async function toggleInclude(key, checked) {
+    const next = { ...include, [key]: checked }
+    setInclude(next)
+    const { error } = await supabase.from('settings').upsert({ key: 'thirteenth_month_components', value: JSON.stringify(next) }, { onConflict: 'key' })
+    if (error) showToast('⚠️', 'Couldn\'t save component choice: ' + error.message)
+  }
 
   async function fetchContracts() {
     const { data, error } = await supabase.from('contracts').select('id,title,staff_id,status,employment_type,salary,start_date,expires_at').order('start_date', { ascending: false })
@@ -261,7 +274,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px' }}>
               {ADD_COMPONENTS.map(c => (
                 <label key={c.key} style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={!!include[c.key]} onChange={e => setInclude(p => ({ ...p, [c.key]: e.target.checked }))} /> {c.label}
+                  <input type="checkbox" checked={!!include[c.key]} onChange={e => toggleInclude(c.key, e.target.checked)} /> {c.label}
                 </label>
               ))}
             </div>
@@ -271,13 +284,14 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px' }}>
               {LESS_COMPONENTS.map(c => (
                 <label key={c.key} style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={!!include[c.key]} onChange={e => setInclude(p => ({ ...p, [c.key]: e.target.checked }))} /> {c.label}
+                  <input type="checkbox" checked={!!include[c.key]} onChange={e => toggleInclude(c.key, e.target.checked)} /> {c.label}
                 </label>
               ))}
             </div>
           </div>
           <div style={{ fontSize: 10, color: 'var(--text-muted)', alignSelf: 'center', maxWidth: 260 }}>
             💡 PH law (DOLE) minimum: <b>Basic Pay</b> minus Late and Undertime, ÷ 12. Ticking more is more generous.
+            <div style={{ marginTop: 4 }}>✓ Your ticks are saved — staff see the same computation in their portal (My 13th Month).</div>
           </div>
         </div>
 
