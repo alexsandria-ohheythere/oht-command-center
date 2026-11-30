@@ -526,7 +526,30 @@ export default function PayrollPage() {
         const monthlyPay = s.monthly_pay || getBaseRate(s.employment_type||'Full-time', s.role, rateOverrides)?.monthly || 0
         const savedDaily = (isFT && monthlyPay>0) ? round2(monthlyPay/20) : getDailyRate(s.employment_type||'Full-time',s.role,rateOverrides)
         const pay = { daysWorked:saved.days_worked, paidHours:parseFloat(saved.paid_hours), totalLateMins:saved.total_late_mins, lateCount:saved.late_count, bigLateCount:saved.big_late_count||0, gross:parseFloat(saved.gross), additionalPayment:parseFloat(saved.additional_payment)||0, holidayPay:parseFloat(saved.holiday_pay)||0, holidayUnworkedDays:saved.holiday_unworked_days||0, holidayDetails:[], basicPayDays:isFT?Math.min((saved.days_worked||0)+(saved.holiday_unworked_days||0),FULL_TIME_SHIFTS_PER_CUTOFF):(saved.days_worked||0), extraShiftDays:isFT?Math.max(0,(saved.days_worked||0)+(saved.holiday_unworked_days||0)-FULL_TIME_SHIFTS_PER_CUTOFF):0, lateDeduction:parseFloat(saved.late_deduction), sss:parseFloat(saved.sss), philhealth:parseFloat(saved.philhealth), pagibig:parseFloat(saved.pagibig), tax:parseFloat(saved.tax), sssEmployer:round2(parseFloat(saved.sss||0) * (9.5/4.5)), philhealthEmployer:parseFloat(saved.philhealth), pagibigEmployer:parseFloat(saved.pagibig), totalDeductions:parseFloat(saved.total_deductions), netPay:parseFloat(saved.net_pay), eligible:saved.service_charge_eligible, dailyRate:savedDaily, hourlyRate:round2(savedDaily/8), requiredDays:savedReq, noSchedule:false }
-        return { staff:s, ts:null, periodShifts:[], pay, hasTimesheet:false, saved, isLive:false }
+        // Holiday pay for SAVED cutoffs: re-check against the archived timesheet so a cutoff saved
+        // before holiday pay existed (or before a holiday was added in /holidays) still shows it.
+        // `holidayFix` holds what's missing; "Apply holiday pay" on the Payslips tab writes it to
+        // payroll_runs, which is what the PDF and the Staff Portal payslip read.
+        let holidayFix = null
+        const archived = savedTimesheet?.employees || null
+        const aKey = (isFT && archived) ? Object.keys(archived).find(k => matchStaff([s], archived[k].lastName, archived[k].firstName) !== undefined) : null
+        if (aKey) {
+          const aShifts = filterShiftsByPeriod(archived[aKey].shifts || [], selectedCutoff.start, selectedCutoff.end)
+          const live = computeCutoffPayroll(s, aShifts, rateOverrides, selectedCutoff, savedReq)
+          pay.holidayDetails = live.holidayDetails || []
+          const newHol = live.holidayPay || 0, newUnw = live.holidayUnworkedDays || 0
+          const oldHol = pay.holidayPay || 0, oldUnw = pay.holidayUnworkedDays || 0
+          if (!live.noSchedule && (Math.abs(newHol - oldHol) > 0.009 || newUnw !== oldUnw)) {
+            const dw = saved.days_worked || 0
+            const daily = live.dailyRate || savedDaily
+            const cap = FULL_TIME_SHIFTS_PER_CUTOFF
+            const dGross = round2(daily * (Math.min(dw + newUnw, cap) - Math.min(dw + oldUnw, cap)))
+            const dAdd   = round2(daily * (Math.max(0, dw + newUnw - cap) - Math.max(0, dw + oldUnw - cap)))
+            const dHol   = round2(newHol - oldHol)
+            holidayFix = { holidayPay:newHol, holidayUnworkedDays:newUnw, dGross, dAdd, dHol, delta: round2(dGross + dAdd + dHol) }
+          }
+        }
+        return { staff:s, ts:null, periodShifts:[], pay, hasTimesheet:false, saved, isLive:false, holidayFix }
       } else {
         return { staff:s, ts:null, periodShifts:[], pay:computeCutoffPayroll(s,[],rateOverrides,selectedCutoff,reqDays), hasTimesheet:false, saved:null, isLive:false }
       }
@@ -709,6 +732,32 @@ export default function PayrollPage() {
       const run = buildPayslipRun({ saved: runData, dailyRate: r.pay.dailyRate, absenceDays: abs.total, periodLabel: selectedCutoff.label })
       await generatePayslipPDF({ staff: r.staff, run, periodStart: selectedCutoff.start, periodEnd: selectedCutoff.end, company: payslipCompanyFor(r) })
     } catch(e) { showToast('❌', `PDF failed: ${e.message}`) }
+  }
+
+  // Writes missing holiday pay into already-saved payslips (see holidayFix in buildPayrollRows).
+  // Adjusts holiday_pay, holiday_unworked_days, gross / additional_payment (unworked regular
+  // holidays count as a Basic shift) and net_pay by the same difference.
+  async function applyHolidayPayToSaved(fixRows) {
+    if (!fixRows.length) return
+    const total = round2(fixRows.reduce((t, r) => t + r.holidayFix.delta, 0))
+    const paidOnes = fixRows.filter(r => r.saved?.paid).map(r => r.staff.first_name)
+    if (!confirm(`Add holiday pay to ${fixRows.length} saved payslip${fixRows.length===1?'':'s'} for ${selectedCutoff.label}?\n\nTotal added to net pay: ${peso(total)}` + (paidOnes.length ? `\n\nHeads up: already marked PAID — ${paidOnes.join(', ')}. Their net pay will go up and the difference still needs to be paid out.` : ''))) return
+    let ok = 0, failed = []
+    for (const r of fixRows) {
+      const sv = r.saved, f = r.holidayFix
+      const { error } = await supabase.from('payroll_runs').update({
+        holiday_pay: f.holidayPay,
+        holiday_unworked_days: f.holidayUnworkedDays,
+        gross: round2((parseFloat(sv.gross) || 0) + f.dGross),
+        additional_payment: round2((parseFloat(sv.additional_payment) || 0) + f.dAdd),
+        net_pay: Math.max(0, round2((parseFloat(sv.net_pay) || 0) + f.delta)),
+        updated_at: new Date().toISOString(),
+      }).eq('id', sv.id)
+      if (error) failed.push(`${r.staff.first_name}: ${error.message}`); else ok++
+    }
+    await fetchSavedRuns()
+    if (failed.length) showToast('⚠️', `Holiday pay added to ${ok}, failed for ${failed.length} — ${failed[0]}`)
+    else showToast('🎌', `Holiday pay added to ${ok} payslip${ok===1?'':'s'}`)
   }
 
   async function togglePaid(run, nextPaid) {
@@ -1659,6 +1708,21 @@ export default function PayrollPage() {
                 <span style={{fontSize:11}}>Upload a timesheet and Save Payroll to generate payslips.</span>
               </div>
             ) : (
+              <>
+              {(() => {
+                const fixRows = payrollRows.filter(r => r.holidayFix)
+                if (!fixRows.length) return null
+                const total = round2(fixRows.reduce((t, r) => t + r.holidayFix.delta, 0))
+                return (
+                  <div style={{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',background:'#fff8e6',border:'1px solid #e8c96a',borderRadius:11,padding:'10px 14px',marginBottom:12,fontSize:12,color:'#7a5a00'}}>
+                    <span style={{flex:1,minWidth:220}}>
+                      🎌 <b>Holiday pay isn't on {fixRows.length} saved payslip{fixRows.length===1?'':'s'} yet</b> ({fixRows.map(r=>r.staff.first_name).join(', ')}) — {peso(total)} total.
+                      <span style={{display:'block',fontSize:10,opacity:0.85}}>This cutoff was saved before its holidays were counted. Applying updates the payslip, PDF and Staff Portal.</span>
+                    </span>
+                    <button onClick={()=>applyHolidayPayToSaved(fixRows)} style={{background:'var(--matcha-dark)',color:'white',border:'none',borderRadius:8,padding:'7px 14px',fontSize:11,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap'}}>Apply holiday pay</button>
+                  </div>
+                )
+              })()}
               <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(300px,1fr))',gap:14}}>
                 {payrollRows.filter(r=>{
                   const scheduledCount = schedules.filter(s=>s.staff_id===r.staff.id).length
@@ -1821,6 +1885,7 @@ export default function PayrollPage() {
                   )
                 })}
               </div>
+              </>
             )}
           </div>
         )}
