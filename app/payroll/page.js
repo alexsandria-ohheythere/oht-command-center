@@ -2,10 +2,13 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import AuthShell from '../../components/AuthShell'
 import { createClient } from '../../lib/supabase'
-import { CUTOFF_PERIODS, getCurrentCutoff, parseTimesheetCSV, filterShiftsByPeriod, matchStaff, computeCutoffPayroll, getDailyRate, getBaseRate, applyAdjustmentsToShifts, applyScheduleToLateMinutes, buildCorrectedShift, isoToMMDDYYYY, findTimesheetKey, capShiftHours, round2, computeServiceChargeShares, isServiceChargeEligible, FULL_TIME_SHIFTS_PER_CUTOFF, getHoliday, getHolidayOvertimeMultiplier, setHolidayList } from '../../lib/payroll'
+import { CUTOFF_PERIODS, getCurrentCutoff, parseTimesheetCSV, filterShiftsByPeriod, matchStaff, computeCutoffPayroll, getDailyRate, getBaseRate, applyAdjustmentsToShifts, applyScheduleToLateMinutes, buildCorrectedShift, isoToMMDDYYYY, findTimesheetKey, capShiftHours, round2, computeServiceChargeShares, isServiceChargeEligible, FULL_TIME_SHIFTS_PER_CUTOFF, getHoliday, getHolidayOvertimeMultiplier, setHolidayList, resolveUtakNames, assignUtakEntry, mergeParsedTimesheets } from '../../lib/payroll'
 import { fetchHolidays } from '../../lib/holidays'
 import { generatePayslipPDF, buildPayslipRun } from '../../lib/payslipPdf'
 import { notifyOne } from '../../lib/notify'
+
+// Company the payment is made under — set per payslip (defaults to the staff member's company)
+const PAY_COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
 import ThirteenthMonthTab from '../../components/ThirteenthMonthTab'
 
 const peso = n => '₱' + (n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -70,6 +73,8 @@ export default function PayrollPage() {
     return savedRuns.some(r => r.staff_id === s.id)
   }), [allStaff, selectedCutoff, savedRuns])
   const [unmatchedTs, setUnmatchedTs]       = useState([])
+  const [utakPending, setUtakPending]       = useState([])   // UTAK nicknames that need a manual staff pick
+  const [utakMap, setUtakMap]               = useState({})   // remembered picks: { 'dani': staffId }
   const [toast, setToast]                   = useState(null)
   const [sortKey, setSortKey]               = useState('name')
   const [sortDir, setSortDir]               = useState('asc')
@@ -116,6 +121,7 @@ export default function PayrollPage() {
   const [scOverrideSaving, setScOverrideSaving] = useState(null)
   const fileRef = useRef()
 
+  useEffect(() => { fetchUtakMap() }, [])
   useEffect(() => { fetchStaff(); fetchRateOverrides(); fetchAdjustmentRequests(); fetchOvertimeRequests(); fetchCurrentStaffId() }, [])
   // Holidays come from the Holidays module (/holidays). Loading them re-renders the page so
   // holiday pay / holiday OT rates use the latest list (falls back to the built-in list).
@@ -365,11 +371,31 @@ export default function PayrollPage() {
     else { setSortKey(key); setSortDir('asc') }
   }
 
-  function handleTimesheetUpload(e) {
-    const file = e.target.files[0]; if (!file) return
-    const reader = new FileReader()
-    reader.onload = ev => {
-      const parsed = parseTimesheetCSV(ev.target.result)
+  async function fetchUtakMap() {
+    const { data } = await supabase.from('settings').select('value').eq('key', 'utak_name_map').maybeSingle()
+    if (data?.value) { try { setUtakMap(JSON.parse(data.value) || {}) } catch(e) {} }
+  }
+
+  // Manually match a UTAK nickname to a staff member. Remembered for future UTAK uploads.
+  async function assignUtak(item, staffId) {
+    const member = allStaff.find(s => s.id === staffId); if (!member) return
+    setTimesheetData(prev => assignUtakEntry(prev || {}, item.key, member))
+    setUtakPending(prev => prev.filter(p => p.key !== item.key))
+    const nextMap = { ...utakMap, [(item.utakName || '').toLowerCase()]: staffId }
+    setUtakMap(nextMap)
+    await supabase.from('settings').upsert({ key: 'utak_name_map', value: JSON.stringify(nextMap) }, { onConflict: 'key' })
+    showToast('✅', `UTAK "${item.utakName}" → ${member.first_name} ${member.last_name}`)
+  }
+
+  // Accepts one or more CSVs at once (StoreHub, or old UTAK exports — e.g. Jan 1–9 + Jan 10–14).
+  async function handleTimesheetUpload(e) {
+    const files = Array.from(e.target.files || []); if (!files.length) return
+    e.target.value = ''
+    const texts = await Promise.all(files.map(f => f.text()))
+    {
+      const raw = mergeParsedTimesheets(texts.map(t => parseTimesheetCSV(t)))
+      const { employees: parsed, pending } = resolveUtakNames(raw, allStaff, utakMap)
+      setUtakPending(pending)
       const totalShifts = Object.values(parsed).reduce((sum, e) => sum + (e.shifts?.length || 0), 0)
       if (totalShifts === 0 && Object.keys(parsed).length > 0) {
         showToast('⚠️', `Loaded ${Object.keys(parsed).length} employees but ZERO shift rows — this looks like a totals-only summary export, not the detailed per-shift report. Check before saving.`)
@@ -379,8 +405,8 @@ export default function PayrollPage() {
       setTimesheetData(parsed)
       const unmatched = Object.values(parsed).filter(ts => !matchStaff(staff, ts.lastName, ts.firstName))
       setUnmatchedTs(unmatched)
+      if (pending.length) showToast('👤', `${pending.length} UTAK name${pending.length===1?'':'s'} need matching to staff — see the box above the tabs`)
     }
-    reader.readAsText(file); e.target.value = ''
   }
 
   function requiredDaysFor(staffId) {
@@ -551,7 +577,7 @@ export default function PayrollPage() {
       // stale the moment any Incentives/Overtime/Undertime exist, same class of bug already
       // fixed once for Service Charge. Mirrors the Payslips card's own netPay formula exactly.
       const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + incentives + overtime + thirteenthMonth + prevServiceCharge - r.pay.totalDeductions - undertime))
-      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund:parseFloat(adj.refund)||0, undertime, updated_at:new Date().toISOString() })
+      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, company:(adj.company || r.saved?.company || r.staff.company || null), days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund:parseFloat(adj.refund)||0, undertime, updated_at:new Date().toISOString() })
     })
     const { error } = await supabase.from('payroll_runs').upsert(upsertData, { onConflict:'cutoff_id,staff_id' })
     if (error) { showToast('❌',error.message); setSaving(false); return }
@@ -621,6 +647,21 @@ export default function PayrollPage() {
     showToast('🗑️',`All payroll records for ${selectedCutoff.label} deleted`)
   }
 
+  // Change the paying company on one payslip. Saved payslips update right away;
+  // unsaved ones keep the choice until Save Payroll.
+  async function setPayslipCompany(r, company) {
+    setAdjustments(prev => ({...prev, [r.staff.id]: {...(prev[r.staff.id]||{}), company}}))
+    if (!r.saved?.id) return
+    const { error } = await supabase.from('payroll_runs').update({ company: company || null }).eq('id', r.saved.id)
+    if (error) { showToast('❌', error.message); return }
+    setSavedRuns(prev => prev.map(x => x.id === r.saved.id ? {...x, company: company || null} : x))
+    showToast('🏢', `${r.staff.first_name}'s payslip now under ${company || 'default company'}`)
+  }
+  function payslipCompanyFor(r) {
+    const adj = adjustments[r.staff.id] || {}
+    return (adj.company !== undefined ? adj.company : r.saved?.company) || r.staff.company || ''
+  }
+
   async function downloadPayslip(r) {
     try {
       const adj = adjustments[r.staff.id] || {}
@@ -644,7 +685,7 @@ export default function PayrollPage() {
       const tsForStaff = tsKey ? tsSource[tsKey] : null
       const abs = computeAbsences(r.staff, tsForStaff)
       const run = buildPayslipRun({ saved: runData, dailyRate: r.pay.dailyRate, absenceDays: abs.total, periodLabel: selectedCutoff.label })
-      await generatePayslipPDF({ staff: r.staff, run, periodStart: selectedCutoff.start, periodEnd: selectedCutoff.end })
+      await generatePayslipPDF({ staff: r.staff, run, periodStart: selectedCutoff.start, periodEnd: selectedCutoff.end, company: payslipCompanyFor(r) })
     } catch(e) { showToast('❌', `PDF failed: ${e.message}`) }
   }
 
@@ -1094,8 +1135,8 @@ export default function PayrollPage() {
   function exportCSV() {
     const rows = buildPayrollRows()
     const data = [
-      ['Name','Role','Type','Days','Paid Hours','Late (mins)','Basic (Gross)','Additional Payment (Extra Shifts)','Holiday Pay','Late Deduction','SSS','PhilHealth','Pag-IBIG','Tax','Total Deductions','Service Charge','13th Month Pay','Net Pay','SC Eligible'],
-      ...rows.map(r => [`${r.staff.last_name}, ${r.staff.first_name}`,r.staff.role,r.staff.employment_type||'Full-time',r.pay.daysWorked,r.pay.paidHours.toFixed(2),r.pay.totalLateMins,r.pay.gross,r.pay.additionalPayment||0,r.pay.holidayPay||0,r.pay.lateDeduction,r.pay.sss,r.pay.philhealth,r.pay.pagibig,r.pay.tax,r.pay.totalDeductions,parseFloat(r.saved?.service_charge)||0,parseFloat(r.saved?.thirteenth_month)||0,r.pay.netPay,r.pay.eligible?'Yes':'No'])
+      ['Name','Role','Type','Company','Days','Paid Hours','Late (mins)','Basic (Gross)','Additional Payment (Extra Shifts)','Holiday Pay','Late Deduction','SSS','PhilHealth','Pag-IBIG','Tax','Total Deductions','Service Charge','13th Month Pay','Net Pay','SC Eligible'],
+      ...rows.map(r => [`${r.staff.last_name}, ${r.staff.first_name}`,r.staff.role,r.staff.employment_type||'Full-time',`"${payslipCompanyFor(r)}"`,r.pay.daysWorked,r.pay.paidHours.toFixed(2),r.pay.totalLateMins,r.pay.gross,r.pay.additionalPayment||0,r.pay.holidayPay||0,r.pay.lateDeduction,r.pay.sss,r.pay.philhealth,r.pay.pagibig,r.pay.tax,r.pay.totalDeductions,parseFloat(r.saved?.service_charge)||0,parseFloat(r.saved?.thirteenth_month)||0,r.pay.netPay,r.pay.eligible?'Yes':'No'])
     ]
     const csv = data.map(r=>r.join(',')).join('\n')
     const blob = new Blob([csv],{type:'text/csv'})
@@ -1261,7 +1302,7 @@ export default function PayrollPage() {
         </div>
         <div style={{display:'flex',gap:9,alignItems:'center'}}>
           <label style={{display:'flex',alignItems:'center',gap:6,background:'var(--sky-pale)',border:'1px solid var(--sky)',borderRadius:8,padding:'7px 14px',fontSize:11,fontWeight:700,color:'var(--sky)',cursor:'pointer'}}>
-            📂 Upload Timesheet <input type="file" accept=".csv" ref={fileRef} style={{display:'none'}} onChange={handleTimesheetUpload}/>
+            📂 Upload Timesheet <input type="file" accept=".csv" multiple ref={fileRef} style={{display:'none'}} onChange={handleTimesheetUpload}/>
           </label>
           {hasLiveData&&<button className="btn btn-primary" onClick={savePayroll} disabled={saving} style={{background:'var(--matcha)'}}>{saving?'💾 Saving…':'💾 Save Payroll'}</button>}
           {(hasLiveData||hasSavedData)&&<button className="btn btn-secondary" onClick={exportCSV}>↓ Export CSV</button>}
@@ -1284,6 +1325,37 @@ export default function PayrollPage() {
             <div style={{background:'var(--gold-pale)',border:'1px solid var(--gold)',borderRadius:8,padding:'6px 12px',fontSize:11,color:'#a06000',fontWeight:500}}>💡 Upload a StoreHub timesheet to compute payroll</div>
           )}
         </div>
+
+        {/* UTAK name matching — old UTAK timesheets only have a nickname per person */}
+        {timesheetData && utakPending.length > 0 && (
+          <div style={{background:'#fff8ec',border:'1px solid #d4a84366',borderRadius:12,padding:'14px 16px',marginBottom:16}}>
+            <div style={{fontSize:13,fontWeight:700,color:'#a06000',marginBottom:4}}>👤 Match UTAK names to staff ({utakPending.length})</div>
+            <div style={{fontSize:11,color:'var(--text-muted)',marginBottom:10,lineHeight:1.5}}>
+              This UTAK timesheet only lists nicknames. Pick who each one is — your choice is remembered for future UTAK uploads. Unmatched names won't be paid until they're matched.
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(300px,1fr))',gap:8}}>
+              {utakPending.map(item => {
+                const sorted = [...allStaff].sort((a,b)=>(a.last_name||'').localeCompare(b.last_name||''))
+                const cands = sorted.filter(s => item.candidateIds.includes(s.id))
+                const others = sorted.filter(s => !item.candidateIds.includes(s.id))
+                const label = s => `${s.last_name}, ${s.first_name}${s.nickname?` (${s.nickname})`:''}${(s.status||'').toLowerCase()==='former'?' · former':''}`
+                return (
+                  <div key={item.key} style={{display:'flex',alignItems:'center',gap:8,background:'var(--white)',border:'1px solid var(--border)',borderRadius:8,padding:'7px 10px'}}>
+                    <div style={{minWidth:90}}>
+                      <div style={{fontSize:12,fontWeight:700}}>"{item.utakName}"</div>
+                      <div style={{fontSize:9,color:'var(--text-muted)'}}>{item.shiftCount} shift{item.shiftCount===1?'':'s'}{cands.length>1?' · same nickname':''}</div>
+                    </div>
+                    <select defaultValue="" onChange={e=>e.target.value&&assignUtak(item, e.target.value)} style={{...iStyle,flex:1,fontSize:11}}>
+                      <option value="">Who is this?</option>
+                      {cands.length>0 && <optgroup label="Likely">{cands.map(s=><option key={s.id} value={s.id}>{label(s)}</option>)}</optgroup>}
+                      <optgroup label="All staff">{others.map(s=><option key={s.id} value={s.id}>{label(s)}</option>)}</optgroup>
+                    </select>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Tabs */}
         <div style={{display:'flex',gap:4,marginBottom:16,borderBottom:'2px solid var(--border)'}}>
@@ -1484,7 +1556,7 @@ export default function PayrollPage() {
                     return (
                       <React.Fragment key={key}>
                         <tr onClick={()=>setExpandedEmp(isOpen?null:key)} style={{borderBottom:'1px solid var(--border)',cursor:'pointer',background:isOpen?'var(--matcha-pale)':'transparent'}}>
-                          <td style={{padding:'9px 12px',fontWeight:600,fontSize:11}}>{ts.lastName}, {ts.firstName}<div style={{fontSize:9,color:'var(--text-muted)',fontWeight:400}}>{ts.email}</div></td>
+                          <td style={{padding:'9px 12px',fontWeight:600,fontSize:11}}>{ts.lastName ? `${ts.lastName}, ${ts.firstName}` : `"${ts.firstName}"`}<div style={{fontSize:9,color:'var(--text-muted)',fontWeight:400}}>{ts.source==='utak' ? `UTAK: ${ts.utakName}` : ts.email}</div></td>
                           <td style={{padding:'9px 12px',textAlign:'center',fontFamily:"'DM Mono',monospace"}}>{shifts.length}</td>
                           <td style={{padding:'9px 12px',textAlign:'right',fontFamily:"'DM Mono',monospace",color:'var(--text-muted)'}}>{rawTot.toFixed(1)}h</td>
                           <td style={{padding:'9px 12px',textAlign:'right',fontFamily:"'DM Mono',monospace",fontWeight:600,color:'var(--matcha-dark)'}}>{paidTot.toFixed(1)}h</td>
@@ -1597,6 +1669,14 @@ export default function PayrollPage() {
                     </div>
                     <div style={{padding:'12px 16px'}}>
                       <div style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',marginBottom:8}}>{selectedCutoff.label}</div>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,marginBottom:8}}>
+                        <span style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)'}}>🏢 Paid under</span>
+                        <select value={payslipCompanyFor(r)} onChange={e=>setPayslipCompany(r, e.target.value)}
+                          style={{flex:1,maxWidth:190,fontSize:10,fontWeight:600,border:'1px solid var(--border)',borderRadius:6,padding:'3px 6px',background:'var(--surface)',color:'var(--text-primary)',fontFamily:"'DM Sans',sans-serif",outline:'none'}}>
+                          <option value="">— Select company —</option>
+                          {PAY_COMPANIES.map(c=><option key={c}>{c}</option>)}
+                        </select>
+                      </div>
                       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',background:'var(--surface)',borderRadius:8,padding:'6px 10px',marginBottom:8}}>
                         <span style={{fontSize:9,fontWeight:700,letterSpacing:0.5,textTransform:'uppercase',color:'var(--text-muted)'}}>Rate</span>
                         <span style={{fontFamily:"'DM Mono',monospace",fontSize:11,fontWeight:600,color:'var(--matcha-dark)'}}>{peso(r.pay.dailyRate)}/day · {peso(r.pay.hourlyRate)}/hr</span>
