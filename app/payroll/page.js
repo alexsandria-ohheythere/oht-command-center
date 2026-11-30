@@ -64,14 +64,34 @@ export default function PayrollPage() {
   const [tab, setTab]                       = useState('summary')
   const [savedRuns, setSavedRuns]           = useState([])
   const [selectedCutoff, setSelectedCutoff] = useState(getCurrentCutoff())
-  // Staff shown on this cutoff's payroll: current staff, plus former employees whose last day
-  // falls on/after this cutoff's start (so their final pay can be run), plus anyone who already
-  // has a saved payslip for this cutoff (so old cutoffs always show everyone who was paid).
-  const staff = useMemo(() => allStaff.filter(s => {
-    if ((s.status||'').toLowerCase() !== 'former') return true
-    if (s.separation_date && s.separation_date >= selectedCutoff.start) return true
-    return savedRuns.some(r => r.staff_id === s.id)
-  }), [allStaff, selectedCutoff, savedRuns])
+  // Staff shown on this cutoff's payroll:
+  //  • all current staff
+  //  • former employees ONLY for cutoffs inside their employment dates
+  //    (start_date ≤ cutoff end AND last day ≥ cutoff start)
+  //  • safety nets, so no one who was actually paid/worked silently disappears:
+  //    anyone with a saved payslip for this cutoff, or with clocked shifts in this cutoff's
+  //    timesheet (shown with an "outside employment dates" warning on their payslip card)
+  const isFormerStaff = s => (s.status||'').toLowerCase() === 'former'
+  const withinEmployment = s => {
+    const started = !s.start_date || s.start_date <= selectedCutoff.end
+    const notYetLeft = !!s.separation_date && s.separation_date >= selectedCutoff.start
+    return started && notYetLeft
+  }
+  const staff = useMemo(() => {
+    const tsSrc = timesheetData || savedTimesheet?.employees || null
+    const sameLast = (e, s) => (e.lastName||'').toLowerCase().trim() === (s.last_name||'').toLowerCase().trim()
+    const sameFirst = (e, s) => { const a = (e.firstName||'').toLowerCase().trim(), b = (s.first_name||'').toLowerCase().trim(); return !!a && !!b && (a.startsWith(b.slice(0,4)) || b.startsWith(a.slice(0,4))) }
+    const workedThisCutoff = s => !!tsSrc && Object.values(tsSrc).some(e =>
+      (e.staffId ? e.staffId === s.id : (sameLast(e, s) && sameFirst(e, s))) &&
+      filterShiftsByPeriod(e.shifts || [], selectedCutoff.start, selectedCutoff.end).length > 0)
+    return allStaff.filter(s => {
+      if (!isFormerStaff(s)) return true
+      if (withinEmployment(s)) return true
+      if (savedRuns.some(r => r.staff_id === s.id)) return true
+      return workedThisCutoff(s)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allStaff, selectedCutoff, savedRuns, timesheetData, savedTimesheet])
   const [unmatchedTs, setUnmatchedTs]       = useState([])
   const [utakPending, setUtakPending]       = useState([])   // UTAK nicknames that need a manual staff pick
   const [utakMap, setUtakMap]               = useState({})   // remembered picks: { 'dani': staffId }
@@ -1678,6 +1698,10 @@ export default function PayrollPage() {
                         <div style={{color:'var(--cream)',fontWeight:700,fontSize:12}}>{r.staff.last_name}, {r.staff.first_name}</div>
                         <div style={{color:'var(--matcha-light)',fontSize:9}}>{r.staff.role} · {r.staff.employment_type||'Full-time'}</div>
                       </div>
+                      {isFormerStaff(r.staff) && !withinEmployment(r.staff) && (
+                        <span title={`Employment dates on file: ${r.staff.start_date||'?'} to ${r.staff.separation_date||'?'} — but they have shifts or a payslip in this cutoff. Check their dates in the Staff Directory.`}
+                          style={{fontSize:9,background:'#fef3e2',color:'#a06000',border:'1px solid #d4a84366',padding:'2px 7px',borderRadius:10,fontWeight:700,whiteSpace:'nowrap'}}>⚠️ outside employment dates</span>
+                      )}
                       {abs.total>0 && <span title={`No-show: ${abs.noShow.join(', ')}`} style={{fontSize:9,background:'#fdeaea',color:'#c0392b',border:'1px solid #f5c6c6',padding:'2px 7px',borderRadius:10,fontWeight:700,whiteSpace:'nowrap'}}>⚠️ {abs.total} absent</span>}
                     </div>
                     <div style={{padding:'12px 16px'}}>
