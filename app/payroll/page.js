@@ -6,6 +6,7 @@ import { CUTOFF_PERIODS, getCurrentCutoff, parseTimesheetCSV, filterShiftsByPeri
 import { fetchHolidays } from '../../lib/holidays'
 import { generatePayslipPDF, buildPayslipRun } from '../../lib/payslipPdf'
 import { notifyOne } from '../../lib/notify'
+import ThirteenthMonthTab from '../../components/ThirteenthMonthTab'
 
 const peso = n => '₱' + (n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const ROLE_COLORS = {'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a90c4','Senior Barista':'#7ab648','Junior Barista - Milk Station':'#d4a843','Junior Barista - Cashier':'#e8845a','Executive Chef':'#c0392b','Sous Chef':'#2d7a6a','Kitchen Staff':'#5c3d1e'}
@@ -1278,7 +1279,7 @@ export default function PayrollPage() {
 
         {/* Tabs */}
         <div style={{display:'flex',gap:4,marginBottom:16,borderBottom:'2px solid var(--border)'}}>
-          {[['summary','📊 Summary'],['timesheets','📋 Timesheets'],['payslips','🧾 Payslips'],['servicecharge','🍽️ Service Charge'],['payments','💵 Payment Status'],['adjustments',`⏱️ Adjustments${adjustmentRequests.filter(a=>a.status==='pending').length>0?` (${adjustmentRequests.filter(a=>a.status==='pending').length})`:''}`],['overtime',`⏰ Overtime${otRequests.filter(o=>o.status==='submitted').length>0?` (${otRequests.filter(o=>o.status==='submitted').length})`:''}`],['audit','🔍 Accuracy Check']].map(([key,label])=>(
+          {[['summary','📊 Summary'],['timesheets','📋 Timesheets'],['payslips','🧾 Payslips'],['servicecharge','🍽️ Service Charge'],['payments','💵 Payment Status'],['adjustments',`⏱️ Adjustments${adjustmentRequests.filter(a=>a.status==='pending').length>0?` (${adjustmentRequests.filter(a=>a.status==='pending').length})`:''}`],['overtime',`⏰ Overtime${otRequests.filter(o=>o.status==='submitted').length>0?` (${otRequests.filter(o=>o.status==='submitted').length})`:''}`],['thirteenth','🎁 13th Month'],['audit','🔍 Accuracy Check']].map(([key,label])=>(
             <button key={key} onClick={()=>setTab(key)} style={{background:'transparent',border:'none',borderBottom:tab===key?'2px solid var(--matcha)':'2px solid transparent',marginBottom:-2,padding:'9px 16px',fontSize:12,fontWeight:tab===key?700:500,color:tab===key?'var(--matcha-dark)':'var(--text-muted)',cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{label}</button>
           ))}
         </div>
@@ -2254,6 +2255,10 @@ export default function PayrollPage() {
               )}
             </div>
           </div>
+        )}
+
+        {tab==='thirteenth' && (
+          <ThirteenthMonthTab supabase={supabase} staff={staff} selectedCutoff={selectedCutoff} savedRuns={savedRuns} setAdjustments={setAdjustments} saveThirteenthMonth={saveThirteenthMonth} showToast={showToast} peso={peso} iStyle={iStyle}/>
         )}
 
         {tab==='audit' && (
