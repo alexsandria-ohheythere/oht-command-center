@@ -12,8 +12,8 @@ const initials = (f,l) => ((f||'')[0]||'').toUpperCase()+((l||'')[0]||'').toUppe
 const iStyle = {background:'var(--surface)',border:'1px solid var(--border)',borderRadius:7,padding:'6px 10px',fontSize:12,fontFamily:"'DM Sans',sans-serif",color:'var(--text-primary)',outline:'none',width:'100%'}
 const EMPTY = {first_name:'',last_name:'',nickname:'',role:'Senior Barista',employment_type:'Full-time',company:'',email:'',phone:'',min_shifts_per_week:0}
 // Paying company — also printed at the top of the person's payslip PDF
-const COMPANIES = ['OHT CAFE','OHT ADVERTISING SERVICES','OH HEY THERE Corp.']
-const COMPANY_STYLE = {'OHT CAFE':{bg:'#eef7e4',fg:'#4a7a1e',short:'OHT Cafe'},'OHT ADVERTISING SERVICES':{bg:'#e8f0fb',fg:'#2f6fb0',short:'OHT Advertising'},'OH HEY THERE Corp.':{bg:'#fdeaf0',fg:'#c2185b',short:'OHT Corp.'}}
+const COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
+const COMPANY_STYLE = {'OH HEY THERE Corp.':{bg:'#fdeaf0',fg:'#c2185b',short:'OH HEY THERE Corp.'},'OHT Cafe':{bg:'#eef7e4',fg:'#4a7a1e',short:'OHT Cafe'},'OHT Advertising Services':{bg:'#e8f0fb',fg:'#2f6fb0',short:'OHT Advertising Services'}}
 function CompanyBadge({ company }) {
   if (!company) return <span style={{fontSize:10,color:'var(--border)'}}>—</span>
   const st = COMPANY_STYLE[company] || {bg:'var(--surface)',fg:'var(--text-muted)',short:company}
