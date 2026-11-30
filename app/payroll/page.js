@@ -439,12 +439,36 @@ export default function PayrollPage() {
     )].length
   }
 
-  function pendingCorrectionsFor(staffId) {
-    return adjustmentRequests.filter(a => a.staff_id === staffId && a.cutoff_id === selectedCutoff.id && a.status === 'approved' && a.resolution === 'timesheet_correction' && !a.applied)
+  // EVERY approved clock-time correction that belongs to the cutoff being viewed and should
+  // always be part of its shifts — not just the not-yet-applied ones. Includes refunds that
+  // were patched straight onto this cutoff's already-saved payslip (applied_cutoff_id ===
+  // cutoff_id). Without these, re-uploading the timesheet and saving again rebuilt the
+  // payslip from the raw CSV and silently wiped those corrections (late deduction back up,
+  // refund back to 0, net pay back down). Excludes refunds paid out directly (settled outside
+  // payroll) and refunds rolled into a DIFFERENT cutoff's payslip (already paid there).
+  function cutoffCorrectionsFor(staffId) {
+    return adjustmentRequests.filter(a => {
+      if (a.staff_id !== staffId || String(a.cutoff_id) !== String(selectedCutoff.id) || a.status !== 'approved') return false
+      if (!a.claimed_time_in || !a.claimed_time_out) return false
+      if (a.resolution === 'timesheet_correction') return true
+      if (a.resolution === 'refund') return !!a.applied && !a.paid && String(a.applied_cutoff_id) === String(a.cutoff_id)
+      return false
+    })
   }
+  // Refund money that should sit in this cutoff's `refund` column on Save Payroll:
+  //  - banked refunds not yet applied anywhere (rolled forward into this cutoff), plus
+  //  - refunds from OTHER cutoffs already rolled into this one on an earlier save, plus
+  //  - same-cutoff refunds with no clock times (nothing to merge into shifts, money only).
+  // Same-cutoff refunds WITH clock times are NOT counted here — cutoffCorrectionsFor merges
+  // them into the shifts instead, so counting them here too would pay them twice.
   function pendingRefundFor(staffId) {
-    return adjustmentRequests.filter(a => a.staff_id === staffId && a.status === 'approved' && a.resolution === 'refund' && !a.applied)
-      .reduce((sum, a) => sum + (parseFloat(a.refund_amount) || 0), 0)
+    return adjustmentRequests.filter(a => {
+      if (a.staff_id !== staffId || a.status !== 'approved' || a.resolution !== 'refund' || a.paid) return false
+      if (!a.applied) return true
+      if (String(a.applied_cutoff_id) !== String(selectedCutoff.id)) return false
+      if (String(a.cutoff_id) !== String(selectedCutoff.id)) return true
+      return !(a.claimed_time_in && a.claimed_time_out)
+    }).reduce((sum, a) => sum + (parseFloat(a.refund_amount) || 0), 0)
   }
   // Splits an approved refund into what it's actually correcting, so the payslip never shows
   // a bare "Refund" line floating next to Incentives/Overtime. A refund is either:
@@ -454,24 +478,15 @@ export default function PayrollPage() {
   //  (b) a banked refund correcting a DIFFERENT (already-paid) cutoff, rolled forward and paid
   //      out on whichever cutoff happens to be open/saved now — that has nothing to do with
   //      THIS cutoff's late minutes, so the full amount just folds into Basic as found money.
-  function refundComponentsFor(staffId, isLocked) {
-    const records = isLocked
-      ? adjustmentRequests.filter(a => a.staff_id === staffId && a.status === 'approved' && a.resolution === 'refund' && a.applied && String(a.applied_cutoff_id) === String(selectedCutoff.id))
-      : adjustmentRequests.filter(a => a.staff_id === staffId && a.status === 'approved' && a.resolution === 'refund' && !a.applied)
-    let lateRefundNet = 0, basicTopUp = 0
-    records.forEach(a => {
-      if (String(a.cutoff_id) === String(selectedCutoff.id)) {
-        // Newer approvals correct total_late_mins/late_deduction directly at the source, so
-        // r.pay.lateDeduction is already accurate for them — netting calc_late_refund again
-        // here would double-count. Only older records (approved before that fix shipped)
-        // still need it netted here on the display side.
-        if (!a.applied_late_at_source) lateRefundNet += parseFloat(a.calc_late_refund) || 0
-        basicTopUp += parseFloat(a.calc_extra_hours_credit) || 0
-      } else {
-        basicTopUp += parseFloat(a.refund_amount) || 0
-      }
-    })
-    return { lateRefundNet: round2(lateRefundNet), basicTopUp: round2(basicTopUp) }
+  function refundComponentsFor(r) {
+    // Live (timesheet loaded): same-cutoff corrections are already merged into the shifts, so
+    // Late is already correct — only the refund money (banked / rolled-in) adds into Basic.
+    // Saved: the saved `refund` column is exactly what was added on top of Basic (approval
+    // patches add the extra-hours credit there; Save Payroll writes the banked amount there).
+    if (r.isLive || !r.saved) {
+      return { lateRefundNet: 0, basicTopUp: round2(pendingRefundFor(r.staff.id)) }
+    }
+    return { lateRefundNet: 0, basicTopUp: round2(parseFloat(r.saved.refund) || 0) }
   }
   // Approved-but-not-yet-applied overtime, SCOPED to the cutoff currently being viewed —
   // unlike refunds, overtime always belongs to the exact cutoff its shift fell in, so it
@@ -491,10 +506,6 @@ export default function PayrollPage() {
     setAdjustments(prev => {
       const next = { ...prev }
       staff.forEach(s => {
-        if (next[s.id]?.refund === undefined || next[s.id]?.refund === '') {
-          const pendingR = pendingRefundFor(s.id)
-          if (pendingR > 0) next[s.id] = { ...(next[s.id] || {}), refund: pendingR }
-        }
         if (next[s.id]?.overtime === undefined || next[s.id]?.overtime === '') {
           const pendingOT = pendingOvertimeFor(s.id)
           if (pendingOT > 0) next[s.id] = { ...(next[s.id] || {}), overtime: pendingOT }
@@ -516,7 +527,7 @@ export default function PayrollPage() {
         // Correct late-minutes using each date's ACTUAL published shift assignment (am/ops/mid/pm)
         // instead of the parse-time guess from the clock-in time band alone — see applyScheduleToLateMinutes.
         const periodShiftsRaw = applyScheduleToLateMinutes(periodShiftsFiltered, s.id, schedules)
-        const corrections = pendingCorrectionsFor(s.id)
+        const corrections = cutoffCorrectionsFor(s.id)
         const periodShifts = corrections.length ? applyAdjustmentsToShifts(periodShiftsRaw, corrections) : periodShiftsRaw
         const pay = computeCutoffPayroll(s, periodShifts, rateOverrides, selectedCutoff, reqDays)
         return { staff:s, ts, periodShifts, pay, hasTimesheet:!!ts, saved, isLive:true }
@@ -621,21 +632,24 @@ export default function PayrollPage() {
       // read net_pay straight from this column, unlike Payslips which recomputes it live) go
       // stale the moment any Incentives/Overtime/Undertime exist, same class of bug already
       // fixed once for Service Charge. Mirrors the Payslips card's own netPay formula exactly.
-      const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + incentives + overtime + thirteenthMonth + prevServiceCharge - r.pay.totalDeductions - undertime))
-      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, company:(adj.company || r.saved?.company || r.staff.company || null), days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund:parseFloat(adj.refund)||0, undertime, updated_at:new Date().toISOString() })
+      const refund = round2(pendingRefundFor(r.staff.id))
+      const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + incentives + overtime + thirteenthMonth + prevServiceCharge + refund - r.pay.totalDeductions - undertime))
+      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, company:(adj.company || r.saved?.company || r.staff.company || null), days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund, undertime, updated_at:new Date().toISOString() })
     })
     const { error } = await supabase.from('payroll_runs').upsert(upsertData, { onConflict:'cutoff_id,staff_id' })
     if (error) { showToast('❌',error.message); setSaving(false); return }
     // Bake any approved timesheet corrections into the archived copy so the record reflects true attendance.
     const correctedTimesheetData = { ...timesheetData }
     let appliedCorrectionIds = []
+    let sourceRefundIds = []
     rows.forEach(r => {
-      const corrections = pendingCorrectionsFor(r.staff.id)
+      const corrections = cutoffCorrectionsFor(r.staff.id)
       if (!corrections.length) return
       const tsKey = Object.keys(correctedTimesheetData).find(k => matchStaff([r.staff], correctedTimesheetData[k].lastName, correctedTimesheetData[k].firstName) !== undefined)
       if (!tsKey) return
       correctedTimesheetData[tsKey] = { ...correctedTimesheetData[tsKey], shifts: applyAdjustmentsToShifts(correctedTimesheetData[tsKey].shifts, corrections) }
-      appliedCorrectionIds.push(...corrections.map(c => c.id))
+      appliedCorrectionIds.push(...corrections.filter(c => c.resolution === 'timesheet_correction' && !c.applied).map(c => c.id))
+      sourceRefundIds.push(...corrections.filter(c => c.resolution === 'refund' && !c.applied_late_at_source).map(c => c.id))
     })
     // Persist raw (corrected) timesheet for this cutoff so it can be viewed later
     const { error: tsError } = await supabase.from('timesheet_uploads').upsert(
@@ -648,6 +662,10 @@ export default function PayrollPage() {
     const allAppliedIds = [...appliedCorrectionIds, ...appliedRefundIds]
     if (allAppliedIds.length) {
       await supabase.from('timesheet_adjustments').update({ applied:true, applied_cutoff_id:selectedCutoff.id, applied_at:new Date().toISOString() }).in('id', allAppliedIds)
+    }
+    // Older same-cutoff refunds whose late fix is now baked into the shifts above.
+    if (sourceRefundIds.length) {
+      await supabase.from('timesheet_adjustments').update({ applied_late_at_source:true }).in('id', sourceRefundIds)
     }
     // Mark any approved overtime for THIS cutoff as applied — its amount just got folded into
     // the upsert above via the pre-filled adjustments[staffId].overtime field.
@@ -721,7 +739,7 @@ export default function PayrollPage() {
         incentives: r.saved ? saved.incentives : (parseFloat(adj.incentives)||0),
         overtime: r.saved ? saved.overtime : (parseFloat(adj.overtime)||0),
         thirteenth_month: r.saved ? (parseFloat(saved.thirteenth_month)||0) : (parseFloat(adj.thirteenth_month)||0),
-        refund: r.saved ? saved.refund : (parseFloat(adj.refund)||0),
+        refund: (r.isLive || !r.saved) ? pendingRefundFor(r.staff.id) : saved.refund,
         undertime: r.saved ? saved.undertime : (parseFloat(adj.undertime)||0),
         service_charge: r.saved ? (parseFloat(saved.service_charge)||0) : 0,
       }
@@ -1626,7 +1644,7 @@ export default function PayrollPage() {
                     // Merge in approved-but-not-yet-applied Timesheet Adjustments for this cutoff, same
                     // as payroll computation does, so an approved correction shows here immediately
                     // instead of only becoming visible after the next Save Payroll bakes it in.
-                    const corrections = matchedStaff ? pendingCorrectionsFor(matchedStaff.id) : []
+                    const corrections = matchedStaff ? cutoffCorrectionsFor(matchedStaff.id) : []
                     const shifts = corrections.length ? applyAdjustmentsToShifts(rawShifts, corrections) : rawShifts
                     const correctedDates = new Set(corrections.map(c => isoToMMDDYYYY(c.shift_date)))
                     const rawTot = shifts.reduce((s,x)=>s+(x.rawHours||0),0)
@@ -1745,7 +1763,7 @@ export default function PayrollPage() {
                   // it's actually correcting: extra hours worked add into Basic, and a late-minutes
                   // correction reduces Late directly, so the payslip shows the real numbers instead
                   // of two offsetting lines sitting far apart.
-                  const { lateRefundNet, basicTopUp } = refundComponentsFor(r.staff.id, isLocked)
+                  const { lateRefundNet, basicTopUp } = refundComponentsFor(r)
                   const basicPay = r.pay.gross + basicTopUp
                   const actualLateDeduction = Math.max(0, round2(r.pay.lateDeduction - lateRefundNet))
                   const grossPay = basicPay + additionalPayment + holidayPay + incentives + overtime + thirteenthMonth + serviceCharge
