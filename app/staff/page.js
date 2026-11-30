@@ -128,6 +128,20 @@ export default function StaffPage() {
     setOffboard(null)
   }
 
+  // Edit a former employee's employment dates (used by Payroll to decide which cutoffs they appear in)
+  const [datesEdit, setDatesEdit] = useState(null)   // { id, start_date, separation_date }
+  async function saveDates() {
+    if (!datesEdit) return
+    if (!datesEdit.separation_date) { showToast('⚠️','Last day is required'); return }
+    if (datesEdit.start_date && datesEdit.start_date > datesEdit.separation_date) { showToast('⚠️','Start date is after the last day'); return }
+    const patch = { start_date: datesEdit.start_date || null, separation_date: datesEdit.separation_date }
+    const { error } = await supabase.from('staff').update(patch).eq('id', datesEdit.id)
+    if (error) { showToast('❌', error.message); return }
+    setStaff(prev => prev.map(x => x.id===datesEdit.id ? {...x, ...patch} : x))
+    setDatesEdit(null)
+    showToast('📅','Employment dates updated')
+  }
+
   async function reinstate(s) {
     if (!confirm(`Reinstate ${s.first_name} ${s.last_name} as current staff?`)) return
     const patch = { status:'active', separation_date:null, separation_reason:null }
@@ -312,7 +326,7 @@ export default function StaffPage() {
                   <thead>
                     <tr style={{background:'var(--espresso)'}}>
                       <th style={{...thBase,width:36}}></th>
-                      {['Name','Role','Type','Company','Last Day','Reason','Payslips','Actions'].map(h=><th key={h} style={thBase}>{h}</th>)}
+                      {['Name','Role','Type','Company','Employed','Reason','Payslips','Actions'].map(h=><th key={h} style={thBase}>{h}</th>)}
                     </tr>
                   </thead>
                   <tbody>
@@ -334,7 +348,23 @@ export default function StaffPage() {
                           <td style={{padding:'8px 12px'}}><span style={{fontSize:10,fontWeight:700,padding:'2px 7px',borderRadius:6,background:'var(--surface)',color:'var(--text-muted)',border:'1px solid var(--border)'}}>{s.role}</span></td>
                           <td style={{padding:'8px 12px'}}><span style={{fontSize:11,color:'var(--text-muted)'}}>{s.employment_type||'Full-time'}</span></td>
                           <td style={{padding:'8px 12px'}}><CompanyBadge company={s.company}/></td>
-                          <td style={{padding:'8px 12px',whiteSpace:'nowrap'}}>{fmtDay(s.separation_date)}</td>
+                          <td style={{padding:'8px 12px',whiteSpace:'nowrap'}}>
+                            {datesEdit?.id===s.id ? (
+                              <div style={{display:'flex',flexDirection:'column',gap:4}}>
+                                <label style={{fontSize:9,color:'var(--text-muted)'}}>Start <input type="date" value={datesEdit.start_date||''} onChange={e=>setDatesEdit(d=>({...d,start_date:e.target.value}))} style={{...iStyle,width:130,padding:'3px 6px'}}/></label>
+                                <label style={{fontSize:9,color:'var(--text-muted)'}}>Last day <input type="date" value={datesEdit.separation_date||''} onChange={e=>setDatesEdit(d=>({...d,separation_date:e.target.value}))} style={{...iStyle,width:130,padding:'3px 6px'}}/></label>
+                                <div style={{display:'flex',gap:4}}>
+                                  <button onClick={saveDates} style={{background:'var(--matcha)',color:'white',border:'none',borderRadius:5,padding:'3px 8px',fontSize:10,fontWeight:700,cursor:'pointer'}}>Save</button>
+                                  <button onClick={()=>setDatesEdit(null)} style={{background:'transparent',color:'var(--text-muted)',border:'1px solid var(--border)',borderRadius:5,padding:'3px 8px',fontSize:10,cursor:'pointer'}}>Cancel</button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div onClick={()=>setDatesEdit({id:s.id,start_date:s.start_date||'',separation_date:s.separation_date||''})} title="Click to edit employment dates" style={{cursor:'pointer'}}>
+                                <div style={{fontSize:11}}>{s.start_date ? fmtDay(s.start_date) : '—'} →</div>
+                                <div style={{fontSize:11,fontWeight:600}}>{fmtDay(s.separation_date)} <span style={{fontSize:10,opacity:.6}}>✏️</span></div>
+                              </div>
+                            )}
+                          </td>
                           <td style={{padding:'8px 12px',fontSize:11,color:'var(--text-muted)',maxWidth:220}}>{s.separation_reason||'—'}</td>
                           <td style={{padding:'8px 12px'}}>
                             <span style={{fontSize:10,fontWeight:700,padding:'2px 8px',borderRadius:6,background:slips?'var(--matcha-pale)':'var(--surface)',color:slips?'var(--matcha-dark)':'var(--text-muted)'}}>
