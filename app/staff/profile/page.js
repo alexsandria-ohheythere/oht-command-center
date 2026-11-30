@@ -474,6 +474,7 @@ export default function StaffProfilePage() {
               <Section title="Employment">
                 <Field label="Role" value={staff.role} />
                 <Field label="Employment type" value={staff.employment_type} />
+                <Field label="Company" value={staff.company} />
                 <Field label="Status" value={staff.status} />
                 <Field label="Min shifts / week" value={staff.min_shifts_per_week} />
                 <Field label="Hours assigned" value={staff.hours_assigned} />
