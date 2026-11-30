@@ -10,6 +10,7 @@ import { useState, useEffect } from 'react'
 import AuthShell from '../../../components/AuthShell'
 import { createClient } from '../../../lib/supabase'
 import { getDailyRate } from '../../../lib/payroll'
+import { generatePayslipPDF, buildPayslipRun } from '../../../lib/payslipPdf'
 
 const ROLE_COLORS = {
   'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a90c4',
@@ -245,6 +246,18 @@ export default function StaffProfilePage() {
   const [rateOverrides, setRateOverrides] = useState(null)
   const [loading, setLoading]     = useState(true)
   const [activeTab, setActiveTab] = useState('overview')
+  const [pastSlips, setPastSlips] = useState([])
+  const [pdfBusy, setPdfBusy]     = useState(null)
+
+  async function downloadRunPDF(run) {
+    setPdfBusy(run.id)
+    try {
+      // Same as the Staff Portal: absences are already reflected in saved gross, so absenceDays = 0
+      const built = buildPayslipRun({ saved: run, dailyRate: 0, absenceDays: 0, periodLabel: run.cutoff_label || '' })
+      await generatePayslipPDF({ staff, run: built, periodStart: run.cutoff_start, periodEnd: run.cutoff_end })
+    } catch(e) { alert('PDF failed: ' + e.message) }
+    setPdfBusy(null)
+  }
   const [userEmail, setUserEmail]   = useState(null)
 
   // Government IDs (Overview tab) — inline edit
@@ -263,6 +276,8 @@ export default function StaffProfilePage() {
     const params = new URLSearchParams(window.location.search)
     const staffId = params.get('id')
     setId(staffId)
+    const tabParam = params.get('tab')
+    if (['overview','personal','payroll','contracts','schedule'].includes(tabParam)) setActiveTab(tabParam)
     if (staffId) fetchAll(staffId)
     else setLoading(false)
   }, [])
@@ -278,17 +293,20 @@ export default function StaffProfilePage() {
         { data: f },
         { data: p },
         { data: sc },
+        { data: pp },
       ] = await Promise.all([
         supabase.from('staff').select('*').eq('id', staffId).single(),
         supabase.from('contracts').select('*').eq('staff_id', staffId).order('created_at', { ascending:false }),
         supabase.from('staff_files').select('*').eq('staff_id', staffId).order('created_at', { ascending:false }),
-        supabase.from('payroll_runs').select('*').eq('staff_id', staffId).order('created_at', { ascending:false }).limit(12),
+        supabase.from('payroll_runs').select('*').eq('staff_id', staffId).order('cutoff_start', { ascending:false }),
         supabase.from('schedules').select('*').eq('staff_id', staffId).order('shift_date', { ascending:false }).limit(30),
+        supabase.from('past_payslips').select('*').eq('staff_id', staffId).order('period_start', { ascending:false }),
       ])
       setStaff(s)
       setContracts(c || [])
       setFiles(f || [])
       setPayroll(p || [])
+      setPastSlips(pp || [])
       setSchedules(sc || [])
 
       const { data: rateRow } = await supabase.from('settings').select('value').eq('key', 'payroll_rates').single()
@@ -385,6 +403,14 @@ export default function StaffProfilePage() {
       </div>
 
       <div style={{ flex:1, overflowY:'auto', padding:'24px' }}>
+
+        {(staff.status||'').toLowerCase() === 'former' && (
+          <div style={{ background:'#f3efe6', border:'1px solid #b8ad98', borderRadius:12, padding:'12px 16px', marginBottom:16, fontSize:12, color:'#5c4a30', display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+            <span style={{ fontSize:16 }}>📁</span>
+            <span><strong>Former employee</strong>{staff.separation_date ? ` · Last day ${fmtDate(staff.separation_date)}` : ''}{staff.separation_reason ? ` · ${staff.separation_reason}` : ''}</span>
+            <span style={{ color:'var(--text-muted)' }}>— payslips, contracts and files are kept on file. Reinstate from Staff Directory → Former Employees.</span>
+          </div>
+        )}
 
         {/* Profile header */}
         <div style={{ background:'var(--white)', border:'1px solid var(--border)', borderRadius:16, padding:'24px', marginBottom:20, display:'flex', alignItems:'flex-start', gap:20, flexWrap:'wrap' }}>
@@ -620,14 +646,14 @@ export default function StaffProfilePage() {
 
         {/* PAYROLL */}
         {activeTab === 'payroll' && (
-          <Section title="Payroll history">
-            {payroll.length === 0 ? (
-              <p style={{ color:'var(--text-muted)', fontSize:13, textAlign:'center', padding:'24px 0' }}>No payroll records yet.</p>
+          <Section title={`Payslips (${payroll.length + pastSlips.length})`}>
+            {payroll.length === 0 && pastSlips.length === 0 ? (
+              <p style={{ color:'var(--text-muted)', fontSize:13, textAlign:'center', padding:'24px 0' }}>No payslips on file yet.</p>
             ) : (
               <table style={{ width:'100%', borderCollapse:'collapse', fontSize:13 }}>
                 <thead>
                   <tr style={{ borderBottom:'1px solid var(--border)' }}>
-                    {['Period','Gross','Deductions','Net Pay','Status'].map(h => (
+                    {['Period','Gross','Deductions','Net Pay','Status',''].map(h => (
                       <th key={h} style={{ textAlign:'left', padding:'8px 12px', fontSize:11, fontWeight:700, color:'var(--text-muted)', letterSpacing:1, textTransform:'uppercase' }}>{h}</th>
                     ))}
                   </tr>
@@ -635,15 +661,39 @@ export default function StaffProfilePage() {
                 <tbody>
                   {payroll.map((p, i) => (
                     <tr key={p.id} style={{ borderBottom:'1px solid var(--border)', background: i%2===0?'var(--surface)':'var(--white)' }}>
-                      <td style={{ padding:'10px 12px', fontWeight:500 }}>{fmtDate(p.period_start)} – {fmtDate(p.period_end)}</td>
-                      <td style={{ padding:'10px 12px' }}>{fmtPeso(p.gross_pay)}</td>
+                      <td style={{ padding:'10px 12px', fontWeight:500 }}>
+                        {p.cutoff_label || `${fmtDate(p.cutoff_start)} – ${fmtDate(p.cutoff_end)}`}
+                        {p.cutoff_start && <div style={{ fontSize:10, color:'var(--text-muted)' }}>{p.cutoff_start.slice(0,4)}</div>}
+                      </td>
+                      <td style={{ padding:'10px 12px' }}>{fmtPeso(p.gross)}</td>
                       <td style={{ padding:'10px 12px', color:'#c0392b' }}>{fmtPeso(p.total_deductions)}</td>
                       <td style={{ padding:'10px 12px', fontWeight:700 }}>{fmtPeso(p.net_pay)}</td>
                       <td style={{ padding:'10px 12px' }}>
-                        <span style={{ fontSize:10, fontWeight:700, padding:'2px 8px', borderRadius:6, background: p.status==='paid'?'#eef7e4':'#fef3e2', color: p.status==='paid'?'#4a7a1e':'#a06000' }}>
-                          {p.status || 'draft'}
+                        <span style={{ fontSize:10, fontWeight:700, padding:'2px 8px', borderRadius:6, background: p.paid?'#eef7e4':'#fef3e2', color: p.paid?'#4a7a1e':'#a06000' }}>
+                          {p.paid ? 'paid' : 'unpaid'}
                         </span>
                       </td>
+                      <td style={{ padding:'10px 12px', textAlign:'right' }}>
+                        <button onClick={() => downloadRunPDF(p)} disabled={pdfBusy===p.id}
+                          style={{ background:'var(--matcha-pale)', color:'var(--matcha-dark)', border:'1px solid #7ab64844', borderRadius:6, padding:'4px 10px', fontSize:11, fontWeight:600, cursor:'pointer', fontFamily:"'DM Sans',sans-serif", whiteSpace:'nowrap' }}>
+                          {pdfBusy===p.id ? '…' : '⬇ PDF'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {pastSlips.map((p, i) => (
+                    <tr key={`past-${p.id}`} style={{ borderBottom:'1px solid var(--border)', background: (payroll.length+i)%2===0?'var(--surface)':'var(--white)' }}>
+                      <td style={{ padding:'10px 12px', fontWeight:500 }}>
+                        {p.period_label || `${fmtDate(p.period_start)} – ${fmtDate(p.period_end)}`}
+                        <div style={{ fontSize:10, color:'var(--text-muted)' }}>Pre-app payslip</div>
+                      </td>
+                      <td style={{ padding:'10px 12px' }}>{fmtPeso(p.basic_pay)}</td>
+                      <td style={{ padding:'10px 12px', color:'#c0392b' }}>{fmtPeso((parseFloat(p.late_deduction)||0) + (parseFloat(p.undertime)||0))}</td>
+                      <td style={{ padding:'10px 12px', fontWeight:700 }}>{fmtPeso(p.net_pay)}</td>
+                      <td style={{ padding:'10px 12px' }}>
+                        <span style={{ fontSize:10, fontWeight:700, padding:'2px 8px', borderRadius:6, background:'var(--surface)', color:'var(--text-muted)', border:'1px solid var(--border)' }}>record</span>
+                      </td>
+                      <td></td>
                     </tr>
                   ))}
                 </tbody>
