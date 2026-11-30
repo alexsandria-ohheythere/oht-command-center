@@ -30,10 +30,11 @@ const MONEY_FIELDS = [
   ['late_deduction', 'Late Deduction'], ['undertime', 'Undertime'], ['net_pay', 'Net Pay (for reference)'],
 ]
 const CONTRACT_TYPES = ['Full-time', 'Part-time', 'Freelancer']
+const PAY_COMPANIES = ['OH HEY THERE Corp.', 'OHT Cafe', 'OHT Advertising Services']
 const ALL_ROLES = ['Cafe Supervisor', 'Cafe Operations Support', 'Senior Barista', 'Junior Barista - Milk Station', 'Junior Barista - Cashier', 'Executive Chef', 'Sous Chef', 'Kitchen Staff', 'R&D Specialist']
 // Contract salary is free text ("PHP 17,000", "₱850/day") — pull out the number
 const parseSalary = v => { const m = String(v || '').replace(/,/g, '').match(/\d+(\.\d+)?/); return m ? parseFloat(m[0]) : 0 }
-const EMPTY_FORM = { id: null, staff_id: '', position: '', employment_type: 'Full-time', contract_id: '', rate: '', days_worked: '', basic_manual: false, period_label: '', period_start: '', period_end: '', basic_pay: '', additional_payment: '', holiday_pay: '', overtime: '', incentives: '', service_charge: '', late_deduction: '', undertime: '', net_pay: '', notes: '' }
+const EMPTY_FORM = { id: null, staff_id: '', position: '', employment_type: 'Full-time', company: '', contract_id: '', rate: '', days_worked: '', basic_manual: false, period_label: '', period_start: '', period_end: '', basic_pay: '', additional_payment: '', holiday_pay: '', overtime: '', incentives: '', service_charge: '', late_deduction: '', undertime: '', net_pay: '', notes: '' }
 
 export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, savedRuns, setAdjustments, saveThirteenthMonth, showToast, peso, iStyle, rateOverrides }) {
   const [pastSlips, setPastSlips]   = useState([])
@@ -101,7 +102,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
       const s = staffById[v]
       const mine = contracts.filter(c => c.staff_id === v)
       const c = mine.find(x => x.status === 'signed' || x.status === 'active') || mine[0]
-      f = { ...f, position: s?.role || '', employment_type: c?.employment_type && CONTRACT_TYPES.includes(c.employment_type) ? c.employment_type : (s?.employment_type || 'Full-time'), contract_id: c?.id || '', basic_manual: false }
+      f = { ...f, company: s?.company || f.company || '', position: s?.role || '', employment_type: c?.employment_type && CONTRACT_TYPES.includes(c.employment_type) ? c.employment_type : (s?.employment_type || 'Full-time'), contract_id: c?.id || '', basic_manual: false }
       if (isFTType(f.employment_type) && !f.days_worked) f.days_worked = String(FULL_TIME_SHIFTS_PER_CUTOFF)
       return withRate(f)
     }
@@ -132,6 +133,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
       notes: form.notes.trim() || null,
       position: form.position || null,
       employment_type: form.employment_type || null,
+      company: form.company || null,
       contract_id: form.contract_id || null,
       rate: r2(num(form.rate)),
       days_worked: num(form.days_worked),
@@ -146,12 +148,12 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
     showToast('✅', form.id ? 'Past payslip updated' : `Past payslip added for ${staffName(form.staff_id)}`)
     // Keep staff + next period handy for fast entry of the next one
     // Keep staff / position / contract / rate for fast entry of their next payslip
-    setForm(form.id ? EMPTY_FORM : withBasic({ ...EMPTY_FORM, staff_id: form.staff_id, position: form.position, employment_type: form.employment_type, contract_id: form.contract_id, rate: form.rate, days_worked: isFTType(form.employment_type) ? String(FULL_TIME_SHIFTS_PER_CUTOFF) : '' }))
+    setForm(form.id ? EMPTY_FORM : withBasic({ ...EMPTY_FORM, staff_id: form.staff_id, position: form.position, employment_type: form.employment_type, company: form.company, contract_id: form.contract_id, rate: form.rate, days_worked: isFTType(form.employment_type) ? String(FULL_TIME_SHIFTS_PER_CUTOFF) : '' }))
     fetchPastSlips()
   }
 
   function editSlip(p) {
-    const f = { ...EMPTY_FORM, id: p.id, staff_id: p.staff_id, position: p.position || staffById[p.staff_id]?.role || '', employment_type: p.employment_type || staffById[p.staff_id]?.employment_type || 'Full-time', contract_id: p.contract_id || '', rate: num(p.rate) ? String(p.rate) : '', days_worked: num(p.days_worked) ? String(p.days_worked) : '', basic_manual: true, period_label: p.period_label || '', period_start: p.period_start || '', period_end: p.period_end || '', notes: p.notes || '' }
+    const f = { ...EMPTY_FORM, id: p.id, staff_id: p.staff_id, position: p.position || staffById[p.staff_id]?.role || '', employment_type: p.employment_type || staffById[p.staff_id]?.employment_type || 'Full-time', company: p.company || staffById[p.staff_id]?.company || '', contract_id: p.contract_id || '', rate: num(p.rate) ? String(p.rate) : '', days_worked: num(p.days_worked) ? String(p.days_worked) : '', basic_manual: true, period_label: p.period_label || '', period_start: p.period_start || '', period_end: p.period_end || '', notes: p.notes || '' }
     MONEY_FIELDS.forEach(([k]) => { f[k] = num(p[k]) ? String(p[k]) : '' })
     setForm(f)
     if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -371,6 +373,13 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
             </select>
           </div>
           <div>
+            <span style={lbl}>Paid Under (Company)</span>
+            <select style={{ ...iStyle, width: '100%' }} value={form.company} onChange={e => setF('company', e.target.value)}>
+              <option value="">Select…</option>
+              {PAY_COMPANIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
             <span style={lbl}>Contract Type</span>
             <select style={{ ...iStyle, width: '100%' }} value={form.employment_type} onChange={e => setF('employment_type', e.target.value)}>
               {CONTRACT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
@@ -461,7 +470,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
                   const less = num(p.late_deduction) + num(p.undertime)
                   return (
                     <tr key={p.id} style={{ background: form.id === p.id ? 'var(--matcha-pale)' : undefined }}>
-                      <td style={{ ...td, fontWeight: 600 }}>{staffName(p.staff_id)}<div style={{ fontSize: 9, color: 'var(--text-muted)', fontWeight: 400 }}>{[p.position, p.employment_type, num(p.days_worked) ? `${num(p.days_worked)} day(s)` : null].filter(Boolean).join(' · ')}</div></td>
+                      <td style={{ ...td, fontWeight: 600 }}>{staffName(p.staff_id)}<div style={{ fontSize: 9, color: 'var(--text-muted)', fontWeight: 400 }}>{[p.company, p.position, p.employment_type, num(p.days_worked) ? `${num(p.days_worked)} day(s)` : null].filter(Boolean).join(' · ')}</div></td>
                       <td style={td}>{p.period_label}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{p.period_start} → {p.period_end}{p.notes ? ` · ${p.notes}` : ''}</div></td>
                       <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(num(p.basic_pay))}</td>
                       <td style={{ ...td, ...mono, textAlign: 'right' }}>{other ? peso(other) : '—'}</td>
