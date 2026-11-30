@@ -47,7 +47,7 @@ function SortTh({ label, colKey, sortKey, sortDir, onSort, style }) {
 
 export default function PayrollPage() {
   const supabase = createClient()
-  const [staff, setStaff]                   = useState([])
+  const [allStaff, setStaff]                = useState([])   // everyone, incl. former employees
   const [loading, setLoading]               = useState(true)
   const [saving, setSaving]                 = useState(false)
   const [timesheetData, setTimesheetData]   = useState(null)
@@ -61,6 +61,14 @@ export default function PayrollPage() {
   const [tab, setTab]                       = useState('summary')
   const [savedRuns, setSavedRuns]           = useState([])
   const [selectedCutoff, setSelectedCutoff] = useState(getCurrentCutoff())
+  // Staff shown on this cutoff's payroll: current staff, plus former employees whose last day
+  // falls on/after this cutoff's start (so their final pay can be run), plus anyone who already
+  // has a saved payslip for this cutoff (so old cutoffs always show everyone who was paid).
+  const staff = useMemo(() => allStaff.filter(s => {
+    if ((s.status||'').toLowerCase() !== 'former') return true
+    if (s.separation_date && s.separation_date >= selectedCutoff.start) return true
+    return savedRuns.some(r => r.staff_id === s.id)
+  }), [allStaff, selectedCutoff, savedRuns])
   const [unmatchedTs, setUnmatchedTs]       = useState([])
   const [toast, setToast]                   = useState(null)
   const [sortKey, setSortKey]               = useState('name')
@@ -2258,7 +2266,7 @@ export default function PayrollPage() {
         )}
 
         {tab==='thirteenth' && (
-          <ThirteenthMonthTab supabase={supabase} staff={staff} selectedCutoff={selectedCutoff} savedRuns={savedRuns} setAdjustments={setAdjustments} saveThirteenthMonth={saveThirteenthMonth} showToast={showToast} peso={peso} iStyle={iStyle} rateOverrides={rateOverrides}/>
+          <ThirteenthMonthTab supabase={supabase} staff={allStaff} selectedCutoff={selectedCutoff} savedRuns={savedRuns} setAdjustments={setAdjustments} saveThirteenthMonth={saveThirteenthMonth} showToast={showToast} peso={peso} iStyle={iStyle} rateOverrides={rateOverrides}/>
         )}
 
         {tab==='audit' && (
