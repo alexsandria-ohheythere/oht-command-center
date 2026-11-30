@@ -254,7 +254,7 @@ export default function StaffProfilePage() {
     try {
       // Same as the Staff Portal: absences are already reflected in saved gross, so absenceDays = 0
       const built = buildPayslipRun({ saved: run, dailyRate: 0, absenceDays: 0, periodLabel: run.cutoff_label || '' })
-      await generatePayslipPDF({ staff, run: built, periodStart: run.cutoff_start, periodEnd: run.cutoff_end })
+      await generatePayslipPDF({ staff, run: built, periodStart: run.cutoff_start, periodEnd: run.cutoff_end, company: run.company })
     } catch(e) { alert('PDF failed: ' + e.message) }
     setPdfBusy(null)
   }
@@ -654,7 +654,7 @@ export default function StaffProfilePage() {
               <table style={{ width:'100%', borderCollapse:'collapse', fontSize:13 }}>
                 <thead>
                   <tr style={{ borderBottom:'1px solid var(--border)' }}>
-                    {['Period','Gross','Deductions','Net Pay','Status',''].map(h => (
+                    {['Period','Company','Gross','Deductions','Net Pay','Status',''].map(h => (
                       <th key={h} style={{ textAlign:'left', padding:'8px 12px', fontSize:11, fontWeight:700, color:'var(--text-muted)', letterSpacing:1, textTransform:'uppercase' }}>{h}</th>
                     ))}
                   </tr>
@@ -666,6 +666,7 @@ export default function StaffProfilePage() {
                         {p.cutoff_label || `${fmtDate(p.cutoff_start)} – ${fmtDate(p.cutoff_end)}`}
                         {p.cutoff_start && <div style={{ fontSize:10, color:'var(--text-muted)' }}>{p.cutoff_start.slice(0,4)}</div>}
                       </td>
+                      <td style={{ padding:'10px 12px', fontSize:11, color:'var(--text-muted)' }}>{p.company || staff.company || '—'}</td>
                       <td style={{ padding:'10px 12px' }}>{fmtPeso(p.gross)}</td>
                       <td style={{ padding:'10px 12px', color:'#c0392b' }}>{fmtPeso(p.total_deductions)}</td>
                       <td style={{ padding:'10px 12px', fontWeight:700 }}>{fmtPeso(p.net_pay)}</td>
@@ -688,6 +689,7 @@ export default function StaffProfilePage() {
                         {p.period_label || `${fmtDate(p.period_start)} – ${fmtDate(p.period_end)}`}
                         <div style={{ fontSize:10, color:'var(--text-muted)' }}>Pre-app payslip</div>
                       </td>
+                      <td style={{ padding:'10px 12px', fontSize:11, color:'var(--text-muted)' }}>{p.company || staff.company || '—'}</td>
                       <td style={{ padding:'10px 12px' }}>{fmtPeso(p.basic_pay)}</td>
                       <td style={{ padding:'10px 12px', color:'#c0392b' }}>{fmtPeso((parseFloat(p.late_deduction)||0) + (parseFloat(p.undertime)||0))}</td>
                       <td style={{ padding:'10px 12px', fontWeight:700 }}>{fmtPeso(p.net_pay)}</td>
