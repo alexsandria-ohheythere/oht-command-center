@@ -534,12 +534,15 @@ export default function PayrollPage() {
       const incentives = (adj.incentives !== undefined && adj.incentives !== '') ? (parseFloat(adj.incentives) || 0) : prevIncentives
       const overtime   = (adj.overtime   !== undefined && adj.overtime   !== '') ? (parseFloat(adj.overtime)   || 0) : prevOvertime
       const undertime  = (adj.undertime  !== undefined && adj.undertime  !== '') ? (parseFloat(adj.undertime)  || 0) : prevUndertime
+      // 13th Month Pay — manually entered per staff (any amount / any portion), added to earnings
+      const prevThirteenth = r.saved ? (parseFloat(r.saved.thirteenth_month) || 0) : 0
+      const thirteenthMonth = (adj.thirteenth_month !== undefined && adj.thirteenth_month !== '') ? (parseFloat(adj.thirteenth_month) || 0) : prevThirteenth
       // net_pay must include these same adjustments — otherwise Payment Status/Summary (which
       // read net_pay straight from this column, unlike Payslips which recomputes it live) go
       // stale the moment any Incentives/Overtime/Undertime exist, same class of bug already
       // fixed once for Service Charge. Mirrors the Payslips card's own netPay formula exactly.
-      const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + incentives + overtime + prevServiceCharge - r.pay.totalDeductions - undertime))
-      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, refund:parseFloat(adj.refund)||0, undertime, updated_at:new Date().toISOString() })
+      const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + incentives + overtime + thirteenthMonth + prevServiceCharge - r.pay.totalDeductions - undertime))
+      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund:parseFloat(adj.refund)||0, undertime, updated_at:new Date().toISOString() })
     })
     const { error } = await supabase.from('payroll_runs').upsert(upsertData, { onConflict:'cutoff_id,staff_id' })
     if (error) { showToast('❌',error.message); setSaving(false); return }
@@ -576,6 +579,22 @@ export default function PayrollPage() {
     showToast('💾',`Payroll saved for ${selectedCutoff.label}`)
   }
 
+  // 13th Month Pay stays editable even AFTER Save Payroll (it's usually decided later).
+  // Patches the saved row and shifts net_pay by the difference, same incremental pattern
+  // used by Service Charge / Overtime approvals, so Payment Status & Summary stay correct.
+  async function saveThirteenthMonth(savedRun, rawValue) {
+    if (!savedRun) return
+    const oldVal = parseFloat(savedRun.thirteenth_month) || 0
+    const newVal = round2(parseFloat(rawValue) || 0)
+    if (newVal === oldVal) return
+    const newNetPay = round2(Math.max(0, (parseFloat(savedRun.net_pay) || 0) - oldVal + newVal))
+    const { error } = await supabase.from('payroll_runs').update({ thirteenth_month: newVal, net_pay: newNetPay, updated_at: new Date().toISOString() }).eq('id', savedRun.id)
+    if (error) { showToast('❌', error.message); return }
+    setSavedRuns(prev => prev.map(x => x.id === savedRun.id ? { ...x, thirteenth_month: newVal, net_pay: newNetPay } : x))
+    setAdjustments(prev => { const cur = { ...(prev[savedRun.staff_id] || {}) }; delete cur.thirteenth_month; return { ...prev, [savedRun.staff_id]: cur } })
+    showToast('🎁', `13th Month Pay updated to ${peso(newVal)}`)
+  }
+
   async function deleteRun(runId, name) {
     if (!confirm(`Delete payroll record for ${name}?`)) return
     await supabase.from('payroll_runs').delete().eq('id', runId)
@@ -606,6 +625,7 @@ export default function PayrollPage() {
         late_deduction: r.pay.lateDeduction,
         incentives: r.saved ? saved.incentives : (parseFloat(adj.incentives)||0),
         overtime: r.saved ? saved.overtime : (parseFloat(adj.overtime)||0),
+        thirteenth_month: r.saved ? (parseFloat(saved.thirteenth_month)||0) : (parseFloat(adj.thirteenth_month)||0),
         refund: r.saved ? saved.refund : (parseFloat(adj.refund)||0),
         undertime: r.saved ? saved.undertime : (parseFloat(adj.undertime)||0),
         service_charge: r.saved ? (parseFloat(saved.service_charge)||0) : 0,
@@ -1065,8 +1085,8 @@ export default function PayrollPage() {
   function exportCSV() {
     const rows = buildPayrollRows()
     const data = [
-      ['Name','Role','Type','Days','Paid Hours','Late (mins)','Basic (Gross)','Additional Payment (Extra Shifts)','Holiday Pay','Late Deduction','SSS','PhilHealth','Pag-IBIG','Tax','Total Deductions','Service Charge','Net Pay','SC Eligible'],
-      ...rows.map(r => [`${r.staff.last_name}, ${r.staff.first_name}`,r.staff.role,r.staff.employment_type||'Full-time',r.pay.daysWorked,r.pay.paidHours.toFixed(2),r.pay.totalLateMins,r.pay.gross,r.pay.additionalPayment||0,r.pay.holidayPay||0,r.pay.lateDeduction,r.pay.sss,r.pay.philhealth,r.pay.pagibig,r.pay.tax,r.pay.totalDeductions,parseFloat(r.saved?.service_charge)||0,r.pay.netPay,r.pay.eligible?'Yes':'No'])
+      ['Name','Role','Type','Days','Paid Hours','Late (mins)','Basic (Gross)','Additional Payment (Extra Shifts)','Holiday Pay','Late Deduction','SSS','PhilHealth','Pag-IBIG','Tax','Total Deductions','Service Charge','13th Month Pay','Net Pay','SC Eligible'],
+      ...rows.map(r => [`${r.staff.last_name}, ${r.staff.first_name}`,r.staff.role,r.staff.employment_type||'Full-time',r.pay.daysWorked,r.pay.paidHours.toFixed(2),r.pay.totalLateMins,r.pay.gross,r.pay.additionalPayment||0,r.pay.holidayPay||0,r.pay.lateDeduction,r.pay.sss,r.pay.philhealth,r.pay.pagibig,r.pay.tax,r.pay.totalDeductions,parseFloat(r.saved?.service_charge)||0,parseFloat(r.saved?.thirteenth_month)||0,r.pay.netPay,r.pay.eligible?'Yes':'No'])
     ]
     const csv = data.map(r=>r.join(',')).join('\n')
     const blob = new Blob([csv],{type:'text/csv'})
@@ -1539,6 +1559,7 @@ export default function PayrollPage() {
                   const overtime   = isLocked ? (parseFloat(r.saved.overtime)||0)   : (parseFloat(adj.overtime)||0)
                   const undertime  = isLocked ? (parseFloat(r.saved.undertime)||0)  : (parseFloat(adj.undertime)||0)
                   const serviceCharge = isLocked ? (parseFloat(r.saved.service_charge)||0) : 0
+                  const thirteenthMonth = isLocked ? (parseFloat(r.saved.thirteenth_month)||0) : (parseFloat(adj.thirteenth_month)||0)
                   const isFT = (r.staff.employment_type||'Full-time')==='Full-time'
                   const additionalPayment = r.pay.additionalPayment || 0
                   const holidayPay = r.pay.holidayPay || 0
@@ -1549,7 +1570,7 @@ export default function PayrollPage() {
                   const { lateRefundNet, basicTopUp } = refundComponentsFor(r.staff.id, isLocked)
                   const basicPay = r.pay.gross + basicTopUp
                   const actualLateDeduction = Math.max(0, round2(r.pay.lateDeduction - lateRefundNet))
-                  const grossPay = basicPay + additionalPayment + holidayPay + incentives + overtime + serviceCharge
+                  const grossPay = basicPay + additionalPayment + holidayPay + incentives + overtime + thirteenthMonth + serviceCharge
                   const govDed = r.pay.sss + r.pay.philhealth + r.pay.pagibig + r.pay.tax
                   // For full-time, unpaid missed days are already excluded from gross (rate × daysWorked),
                   // so absence is NOT subtracted again here. Late/undertime still apply.
@@ -1622,6 +1643,17 @@ export default function PayrollPage() {
                               : <input type="number" value={adj[field]??''} placeholder="0" onChange={e=>setAdj(field,e.target.value)} style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none'}}/>}
                           </div>
                         ))}
+                        {/* 13th Month Pay — manual amount (any portion). Editable before AND after Save Payroll. */}
+                        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:10,padding:'2px 0',color:'var(--text-muted)'}}>
+                          <span>🎁 13th Month Pay</span>
+                          {isLocked
+                            ? <input type="number" key={`13m-${r.saved.id}-${r.saved.thirteenth_month||0}`} defaultValue={(parseFloat(r.saved.thirteenth_month)||0) || ''} placeholder="0"
+                                onBlur={e=>saveThirteenthMonth(r.saved, e.target.value)}
+                                onKeyDown={e=>{ if (e.key==='Enter') e.currentTarget.blur() }}
+                                title="Type an amount and press Enter (or click away) to save"
+                                style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none',color:'var(--matcha-dark)'}}/>
+                            : <input type="number" value={adj.thirteenth_month??''} placeholder="0" onChange={e=>setAdj('thirteenth_month',e.target.value)} style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none'}}/>}
+                        </div>
                         {/* Service Charge — auto-computed on the Service Charge tab, not manually editable here */}
                         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:10,padding:'2px 0',color:'var(--text-muted)'}}>
                           <span>Service Charge</span>
@@ -1657,6 +1689,7 @@ export default function PayrollPage() {
                       </div>
                       <button onClick={()=>downloadPayslip(r)} style={{marginTop:10,width:'100%',background:'var(--matcha)',color:'white',border:'none',borderRadius:8,padding:'8px',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>↓ Download PDF</button>
                       {!isLocked && <div style={{fontSize:8,color:'var(--text-muted)',textAlign:'center',marginTop:4}}>Incentives/Refund/Undertime editable until you Save Payroll</div>}
+                      {isLocked && <div style={{fontSize:8,color:'var(--text-muted)',textAlign:'center',marginTop:4}}>13th Month Pay: type an amount, press Enter to save</div>}
                     </div>
                   </div>
                   )
