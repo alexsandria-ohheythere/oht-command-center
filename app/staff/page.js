@@ -10,7 +10,15 @@ const getRoleColor = r => ROLE_COLORS[r] || '#7a6a50'
 const initials = (f,l) => ((f||'')[0]||'').toUpperCase()+((l||'')[0]||'').toUpperCase()
 
 const iStyle = {background:'var(--surface)',border:'1px solid var(--border)',borderRadius:7,padding:'6px 10px',fontSize:12,fontFamily:"'DM Sans',sans-serif",color:'var(--text-primary)',outline:'none',width:'100%'}
-const EMPTY = {first_name:'',last_name:'',nickname:'',role:'Senior Barista',employment_type:'Full-time',email:'',phone:'',min_shifts_per_week:0}
+const EMPTY = {first_name:'',last_name:'',nickname:'',role:'Senior Barista',employment_type:'Full-time',company:'',email:'',phone:'',min_shifts_per_week:0}
+// Paying company — also printed at the top of the person's payslip PDF
+const COMPANIES = ['OHT CAFE','OHT ADVERTISING SERVICES','OH HEY THERE Corp.']
+const COMPANY_STYLE = {'OHT CAFE':{bg:'#eef7e4',fg:'#4a7a1e',short:'OHT Cafe'},'OHT ADVERTISING SERVICES':{bg:'#e8f0fb',fg:'#2f6fb0',short:'OHT Advertising'},'OH HEY THERE Corp.':{bg:'#fdeaf0',fg:'#c2185b',short:'OHT Corp.'}}
+function CompanyBadge({ company }) {
+  if (!company) return <span style={{fontSize:10,color:'var(--border)'}}>—</span>
+  const st = COMPANY_STYLE[company] || {bg:'var(--surface)',fg:'var(--text-muted)',short:company}
+  return <span title={company} style={{fontSize:10,fontWeight:700,padding:'2px 7px',borderRadius:6,background:st.bg,color:st.fg,whiteSpace:'nowrap'}}>{st.short}</span>
+}
 
 // Command Center (admin/management) accounts — grouped separately from cafe staff
 const ADMIN_EMAILS = ['ohheythere.matcha@gmail.com','ohheythere.group@gmail.com','hr.ohtgroup@gmail.com']
@@ -137,7 +145,7 @@ export default function StaffPage() {
 
   function startEdit(s) {
     setEditingId(s.id)
-    setEditForm({ first_name:s.first_name||'', last_name:s.last_name||'', nickname:s.nickname||'', role:s.role||'Senior Barista', employment_type:s.employment_type||'Full-time', email:s.email||'', phone:s.phone||'', min_shifts_per_week:s.min_shifts_per_week||0 })
+    setEditForm({ first_name:s.first_name||'', last_name:s.last_name||'', nickname:s.nickname||'', role:s.role||'Senior Barista', employment_type:s.employment_type||'Full-time', company:s.company||'', email:s.email||'', phone:s.phone||'', min_shifts_per_week:s.min_shifts_per_week||0 })
   }
 
   async function saveEdit(id) {
@@ -210,7 +218,7 @@ export default function StaffPage() {
         const vals = lines[i].split(',').map(v=>v.trim().replace(/^"|"$/g,''))
         const obj={}; headers.forEach((h,idx)=>{obj[h]=vals[idx]||''})
         if (!obj.first_name && !obj.last_name) continue
-        rows.push({ first_name:obj.first_name||'', last_name:obj.last_name||'', nickname:obj.nickname||'', role:obj.role||'Senior Barista', employment_type:obj.employment_type||'Full-time', email:obj.email||'', phone:obj.phone||'' })
+        rows.push({ first_name:obj.first_name||'', last_name:obj.last_name||'', nickname:obj.nickname||'', role:obj.role||'Senior Barista', employment_type:obj.employment_type||'Full-time', company:COMPANIES.find(c=>c.toLowerCase()===(obj.company||'').toLowerCase())||'', email:obj.email||'', phone:obj.phone||'' })
       }
       if (!rows.length) { showToast('⚠️','No valid rows found'); return }
       const { error } = await supabase.from('staff').insert(rows)
@@ -304,7 +312,7 @@ export default function StaffPage() {
                   <thead>
                     <tr style={{background:'var(--espresso)'}}>
                       <th style={{...thBase,width:36}}></th>
-                      {['Name','Role','Type','Last Day','Reason','Payslips','Actions'].map(h=><th key={h} style={thBase}>{h}</th>)}
+                      {['Name','Role','Type','Company','Last Day','Reason','Payslips','Actions'].map(h=><th key={h} style={thBase}>{h}</th>)}
                     </tr>
                   </thead>
                   <tbody>
@@ -325,6 +333,7 @@ export default function StaffPage() {
                           </td>
                           <td style={{padding:'8px 12px'}}><span style={{fontSize:10,fontWeight:700,padding:'2px 7px',borderRadius:6,background:'var(--surface)',color:'var(--text-muted)',border:'1px solid var(--border)'}}>{s.role}</span></td>
                           <td style={{padding:'8px 12px'}}><span style={{fontSize:11,color:'var(--text-muted)'}}>{s.employment_type||'Full-time'}</span></td>
+                          <td style={{padding:'8px 12px'}}><CompanyBadge company={s.company}/></td>
                           <td style={{padding:'8px 12px',whiteSpace:'nowrap'}}>{fmtDay(s.separation_date)}</td>
                           <td style={{padding:'8px 12px',fontSize:11,color:'var(--text-muted)',maxWidth:220}}>{s.separation_reason||'—'}</td>
                           <td style={{padding:'8px 12px'}}>
@@ -384,6 +393,8 @@ export default function StaffPage() {
                 <select style={iStyle} value={addForm.role} onChange={af('role')}>{ROLES.map(r=><option key={r}>{r}</option>)}</select></div>
               <div><label style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',display:'block',marginBottom:4}}>Type</label>
                 <select style={iStyle} value={addForm.employment_type} onChange={af('employment_type')}>{EMP_TYPES.map(t=><option key={t}>{t}</option>)}</select></div>
+              <div><label style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',display:'block',marginBottom:4}}>Company</label>
+                <select style={iStyle} value={addForm.company} onChange={af('company')}><option value="">Select…</option>{COMPANIES.map(c=><option key={c}>{c}</option>)}</select></div>
               <div><label style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',display:'block',marginBottom:4}}>Phone</label><input style={iStyle} value={addForm.phone} onChange={af('phone')} placeholder="09xx"/></div>
               <div style={{display:'flex',flexDirection:'column',justifyContent:'center'}}>
                 <label style={{fontSize:9,fontWeight:700,letterSpacing:1,textTransform:'uppercase',color:'var(--text-muted)',display:'block',marginBottom:6}}>Min. Shifts / Week</label>
@@ -415,6 +426,7 @@ export default function StaffPage() {
                   <SortTh label="Name"       colKey="name"               sortKey={sortKey} sortDir={sortDir} onSort={handleSort}/>
                   <SortTh label="Role"       colKey="role"               sortKey={sortKey} sortDir={sortDir} onSort={handleSort}/>
                   <SortTh label="Type"       colKey="employment_type"    sortKey={sortKey} sortDir={sortDir} onSort={handleSort}/>
+                  <SortTh label="Company"    colKey="company"            sortKey={sortKey} sortDir={sortDir} onSort={handleSort}/>
                   <th style={thBase}>Email</th>
                   <th style={thBase}>Phone</th>
                   <SortTh label="Min Shifts" colKey="min_shifts_per_week" sortKey={sortKey} sortDir={sortDir} onSort={handleSort}/>
@@ -468,6 +480,15 @@ export default function StaffPage() {
                           <select style={iStyle} value={editForm.employment_type} onChange={ef('employment_type')}>{EMP_TYPES.map(t=><option key={t}>{t}</option>)}</select>
                         ) : (
                           <span style={{fontSize:11,color:'var(--text-muted)'}}>{s.employment_type||'Full-time'}</span>
+                        )}
+                      </td>
+
+                      {/* Company */}
+                      <td style={{padding:'8px 12px'}}>
+                        {isEditing ? (
+                          <select style={iStyle} value={editForm.company} onChange={ef('company')}><option value="">—</option>{COMPANIES.map(c=><option key={c}>{c}</option>)}</select>
+                        ) : (
+                          <CompanyBadge company={s.company}/>
                         )}
                       </td>
 
@@ -569,7 +590,7 @@ export default function StaffPage() {
 
                   const sectionHeader = (label, count, color) => (
                     <tr key={`hdr-${label}`}>
-                      <td colSpan={9} style={{padding:'9px 14px',background:'var(--surface)',borderTop:'1px solid var(--border)',borderBottom:'1px solid var(--border)'}}>
+                      <td colSpan={10} style={{padding:'9px 14px',background:'var(--surface)',borderTop:'1px solid var(--border)',borderBottom:'1px solid var(--border)'}}>
                         <span style={{fontSize:9,fontWeight:800,letterSpacing:1.5,textTransform:'uppercase',color:color}}>{label}</span>
                         <span style={{fontSize:9,fontWeight:700,color:'var(--text-muted)',marginLeft:8}}>({count})</span>
                       </td>
