@@ -75,6 +75,7 @@ export default function PayrollPage() {
   const [unmatchedTs, setUnmatchedTs]       = useState([])
   const [utakPending, setUtakPending]       = useState([])   // UTAK nicknames that need a manual staff pick
   const [utakMap, setUtakMap]               = useState({})   // remembered picks: { 'dani': staffId }
+  const [utakNotes, setUtakNotes]           = useState([])   // UTAK punches skipped on upload (stray taps, missing clock-out)
   const [toast, setToast]                   = useState(null)
   const [sortKey, setSortKey]               = useState('name')
   const [sortDir, setSortDir]               = useState('asc')
@@ -396,6 +397,7 @@ export default function PayrollPage() {
       const raw = mergeParsedTimesheets(texts.map(t => parseTimesheetCSV(t)))
       const { employees: parsed, pending } = resolveUtakNames(raw, allStaff, utakMap)
       setUtakPending(pending)
+      setUtakNotes(Object.values(raw).flatMap(e => (e.utakNotes || []).map(n => ({ ...n, name: e.utakName }))))
       const totalShifts = Object.values(parsed).reduce((sum, e) => sum + (e.shifts?.length || 0), 0)
       if (totalShifts === 0 && Object.keys(parsed).length > 0) {
         showToast('⚠️', `Loaded ${Object.keys(parsed).length} employees but ZERO shift rows — this looks like a totals-only summary export, not the detailed per-shift report. Check before saving.`)
@@ -1354,6 +1356,17 @@ export default function PayrollPage() {
                 )
               })}
             </div>
+          </div>
+        )}
+
+        {/* UTAK punches that were skipped — so nothing disappears silently */}
+        {timesheetData && utakNotes.length > 0 && (
+          <div style={{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:12,padding:'12px 16px',marginBottom:16}}>
+            <div style={{fontSize:12,fontWeight:700,marginBottom:6}}>ℹ️ {utakNotes.length} UTAK punch{utakNotes.length===1?'':'es'} not counted</div>
+            {utakNotes.map((n,i)=>(
+              <div key={i} style={{fontSize:11,color:'var(--text-muted)',padding:'2px 0'}}><strong style={{color:'var(--text-primary)'}}>{n.name}</strong> · {n.date} · {n.reason}</div>
+            ))}
+            <div style={{fontSize:10,color:'var(--text-muted)',marginTop:6}}>If any of these was a real shift, correct that row in the CSV and upload it again.</div>
           </div>
         )}
 
