@@ -83,15 +83,15 @@ export default function EmploymentHistory({ staff, isHR, onStaffUpdated }) {
 
   function startAdd() {
     setMsg(null); setMode('add')
-    setForm({ change_type: rows.length ? 'Other' : 'Hired', role: staff.role || '', employment_type: 'Part-time', company: staff.company || '', start_date: '', end_date: '', rate: '', notes: '' })
+    setForm({ change_type: rows.length ? 'Other' : 'Hired', role: staff.role || '', employment_type: 'Part-time', company: staff.company || '', start_date: '', end_date: '', rate: '', allowance: '', notes: '' })
   }
   function startEdit(r) {
     setMsg(null); setMode('edit')
-    setForm({ id: r.id, change_type: r.change_type || '', role: r.role || '', employment_type: r.employment_type || 'Full-time', company: r.company || '', start_date: r.start_date || '', end_date: r.end_date || '', rate: r.rate ?? '', notes: r.notes || '' })
+    setForm({ id: r.id, change_type: r.change_type || '', role: r.role || '', employment_type: r.employment_type || 'Full-time', company: r.company || '', start_date: r.start_date || '', end_date: r.end_date || '', rate: r.rate ?? '', allowance: r.allowance ?? '', notes: r.notes || '' })
   }
   function startPromote() {
     setMsg(null); setMode('promote')
-    setForm({ change_type: 'Promotion', role: staff.role || '', employment_type: staff.employment_type || 'Full-time', company: staff.company || '', start_date: todayISO(), rate: '', notes: '' })
+    setForm({ change_type: 'Promotion', role: staff.role || '', employment_type: staff.employment_type || 'Full-time', company: staff.company || '', start_date: todayISO(), rate: '', allowance: open?.allowance ?? '', notes: '' })
   }
 
   async function save() {
@@ -103,6 +103,7 @@ export default function EmploymentHistory({ staff, isHR, onStaffUpdated }) {
     const row = {
       staff_id: staff.id, role: form.role, employment_type: form.employment_type || null, company: form.company || null,
       start_date: form.start_date, end_date: form.end_date || null, rate: form.rate === '' ? null : (parseFloat(form.rate) || null),
+      allowance: parseFloat(form.allowance) || 0,
       change_type: form.change_type || null, notes: (form.notes || '').trim() || null, updated_at: new Date().toISOString(),
     }
     const { error } = mode === 'edit'
@@ -139,7 +140,7 @@ export default function EmploymentHistory({ staff, isHR, onStaffUpdated }) {
     const rate = form.rate === '' ? null : (parseFloat(form.rate) || null)
     res = await supabase.from('staff_employment_history').insert({
       staff_id: staff.id, role: form.role, employment_type: form.employment_type || null, company: form.company || null,
-      start_date: eff, end_date: null, rate, change_type: form.change_type || 'Promotion', notes: (form.notes || '').trim() || null, updated_at: now,
+      start_date: eff, end_date: null, rate, allowance: parseFloat(form.allowance) || 0, change_type: form.change_type || 'Promotion', notes: (form.notes || '').trim() || null, updated_at: now,
     })
     if (res.error) { setSaving(false); setMsg({ ok: false, text: res.error.message }); return }
     // 3) Update the staff record to the new position (monthly pay only for Full-time, and only if entered)
@@ -182,6 +183,7 @@ export default function EmploymentHistory({ staff, isHR, onStaffUpdated }) {
             {r.start_date && <> · {duration(r.start_date, r.end_date || (former ? staff.separation_date : null))}</>}
             {r.company && <> · {r.company}</>}
             {!isHR && r.rate ? <> · {rateLabel(r.rate, r.employment_type)}</> : null}
+            {!isHR && Number(r.allowance) > 0 ? <> · + {peso(r.allowance)} allowance/cutoff</> : null}
           </div>
           {r.notes && <div style={{ fontSize: 12, color: 'var(--text-primary)', marginTop: 4 }}>{r.notes}</div>}
           {r.derived && <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 3, fontStyle: 'italic' }}>From the profile — use "Record promotion / change" when this changes.</div>}
@@ -231,6 +233,7 @@ export default function EmploymentHistory({ staff, isHR, onStaffUpdated }) {
               <Inp label={mode === 'promote' ? 'Effective date' : 'Start date'} type="date" value={form.start_date} onChange={set('start_date')} />
               {mode !== 'promote' && <Inp label="End date" type="date" value={form.end_date} onChange={set('end_date')} />}
               {!isHR && <Inp label={form.employment_type === 'Full-time' ? 'Monthly salary (optional)' : form.employment_type === 'Contract' ? 'Hourly rate (default ₱70)' : 'Daily rate (optional)'} type="number" value={form.rate} onChange={set('rate')} placeholder="0.00" />}
+              {!isHR && <Inp label="Allowance per cutoff (optional)" type="number" value={form.allowance} onChange={set('allowance')} placeholder="0.00" />}
               <div style={{ gridColumn: '1 / -1' }}>
                 <Inp label="Notes (optional)" value={form.notes} onChange={set('notes')} placeholder="e.g. Passed 6-month evaluation" />
               </div>
