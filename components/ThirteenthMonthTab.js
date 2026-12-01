@@ -67,11 +67,8 @@ function tenureOf(s, rows) {
 //  • Part-time (hourly):  compensable hours × basic hourly rate ÷ 12
 //  • Freelance:           approved service hours × agreed hourly rate ÷ 12 (company-granted benefit)
 //  Only ACTIVE employees are eligible — former staff are listed for reference only.
-// Cutoffs whose timesheet was never uploaded: Full-time staff count as the full basic for that cutoff
-// (half the monthly salary). Keyed by cutoff end date.
-const ASSUME_FULL_FT_CUTOFFS = {
-  '2026-05-30': 'May 15 – 30 timesheet was never uploaded — Full-time counted as a full cutoff (Alex, Dec 1 2026)',
-}
+//  Full-time is paid FLAT (Alex, Dec 1 2026): monthly salary × full-time months in the year ÷ 12
+//  (a full year = one month's salary). Part-time / freelance periods use what they earned.
 
 const EMPTY_FORM = { id: null, staff_id: '', position: '', employment_type: 'Full-time', company: '', contract_id: '', rate: '', days_worked: '', basic_manual: false, period_label: '', period_start: '', period_end: '', basic_pay: '', additional_payment: '', holiday_pay: '', overtime: '', incentives: '', service_charge: '', late_deduction: '', undertime: '', net_pay: '', notes: '' }
 
@@ -242,10 +239,14 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
   // Employment type / monthly salary on a given date — from Employment History, else the profile.
   const histAt = (id, date) => (tenureById[id]?.hist || []).filter(h => (h.start_date || '') <= date && (!h.end_date || h.end_date >= date)).sort((a, b) => b.start_date.localeCompare(a.start_date))[0]
   const typeAt = (id, date) => histAt(id, date)?.employment_type || staffById[id]?.employment_type || 'Full-time'
+  // Full-time monthly salary on a date: history rate → profile monthly pay → Settings rate card for the role.
   const monthlyAt = (id, date) => {
     const h = histAt(id, date), s = staffById[id]
-    if (h) return h.employment_type === 'Full-time' ? (num(h.rate) || num(s?.monthly_pay)) : 0
-    return (s?.employment_type || 'Full-time') === 'Full-time' ? num(s?.monthly_pay) : 0
+    if ((h ? h.employment_type : (s?.employment_type || 'Full-time')) !== 'Full-time') return 0
+    if (h && num(h.rate) > 0) return num(h.rate)
+    if (num(s?.monthly_pay) > 0) return num(s.monthly_pay)
+    const card = getBaseRate('Full-time', h?.role || s?.role, rateOverrides) || getBaseRate('Full-time', h?.role || s?.role)
+    return card?.monthly || (card?.daily ? card.daily * 20 : 0)
   }
 
   const today = new Date().toISOString().slice(0, 10)
@@ -262,50 +263,66 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
   const lastSavedEnd = yearRuns.reduce((m, r) => (r.cutoff_end > m ? r.cutoff_end : m), '')
   const remainingCutoffs = CUTOFF_PERIODS.filter(c => c.end.slice(0, 4) === year && c.end > lastSavedEnd)
 
+  // Full-time days of the year (within their tenure) and the flat 13th Month basis for them:
+  // monthly salary × 12 ÷ days-in-year per full-time day → a full year = 12 × monthly → ÷ 12 = one month's salary.
+  function fullTimeFlat(id) {
+    const t = tenureById[id]
+    const yStart = `${year}-01-01`, yEnd = `${year}-12-31`
+    const from = t?.start && t.start > yStart ? t.start : yStart
+    const to = t?.end && t.end < yEnd ? t.end : yEnd
+    if (to < from) return { days: 0, basis: 0, monthly: 0 }
+    const daysInYear = (Date.UTC(+year + 1, 0, 1) - Date.UTC(+year, 0, 1)) / 86400000
+    let days = 0, basis = 0, monthly = 0
+    for (let d = new Date(from + 'T00:00:00Z'); d.toISOString().slice(0, 10) <= to; d.setUTCDate(d.getUTCDate() + 1)) {
+      const iso = d.toISOString().slice(0, 10)
+      if (typeAt(id, iso) !== 'Full-time') continue
+      const mo = monthlyAt(id, iso)
+      days++; basis += mo * 12 / daysInYear; monthly = mo
+    }
+    return { days, basis, monthly, months: Math.round((days / daysInYear) * 12 * 100) / 100 }
+  }
+
   const calcRows = useMemo(() => {
     const map = {}
-    const ensure = id => (map[id] = map[id] || { staff_id: id, pastTotal: 0, pastCount: 0, appTotal: 0, appCount: 0, alreadyPaid: 0, skipped: 0, projTotal: 0, projCount: 0, adjTotal: 0, notes: [], recent: [] })
+    const ensure = id => (map[id] = map[id] || { staff_id: id, pastTotal: 0, pastCount: 0, appTotal: 0, appCount: 0, ftCount: 0, alreadyPaid: 0, skipped: 0, projTotal: 0, projCount: 0, ftBasis: 0, ftMonths: 0, ftMonthly: 0, recent: [] })
     const startOf = id => tenureById[id]?.start || null
+    // Full-time periods are paid flat (one month's salary per year, pro-rated) — their payslips aren't added up.
     pastSlips.filter(p => (p.period_end || '').slice(0, 4) === year).forEach(p => {
       const m = ensure(p.staff_id)
       if (!countsFrom(startOf(p.staff_id), p.period_end)) { m.skipped++; return }
+      if (typeAt(p.staff_id, p.period_end) === 'Full-time') { m.ftCount++; return }
       m.pastTotal += amountOf(p, 'past'); m.pastCount++
     })
-    const seenFull = {}
     yearRuns.slice().sort((a, b) => a.cutoff_end.localeCompare(b.cutoff_end)).forEach(run => {
       const m = ensure(run.staff_id)
       if (!countsFrom(startOf(run.staff_id), run.cutoff_end)) m.skipped++
+      else if (typeAt(run.staff_id, run.cutoff_end) === 'Full-time') m.ftCount++
       else {
-        let amt = amountOf(run, 'run')
-        // Missing timesheet → Full-time counted as a full cutoff (never less than half the monthly salary)
-        if (ASSUME_FULL_FT_CUTOFFS[run.cutoff_end] && typeAt(run.staff_id, run.cutoff_end) === 'Full-time') {
-          const full = r2(monthlyAt(run.staff_id, run.cutoff_end) / 2)
-          if (full > amt) { m.adjTotal += full - amt; amt = full; m.notes.push(ASSUME_FULL_FT_CUTOFFS[run.cutoff_end]) }
-          seenFull[run.staff_id + run.cutoff_end] = true
-        }
+        const amt = amountOf(run, 'run')
         m.appTotal += amt; m.appCount++
         m.recent.push(amt)
       }
       // 13th month already put on OTHER cutoffs this year (e.g. an advance) — subtracted from the balance
       if (String(run.cutoff_id) !== String(selectedCutoff.id)) m.alreadyPaid += num(run.thirteenth_month)
     })
-    // Projection of the year's remaining cutoffs — active staff only.
     Object.values(map).forEach(m => {
-      if (!staffById[m.staff_id] || isFormer(m.staff_id) || !m.appCount) return
+      if (!staffById[m.staff_id]) return
+      const ft = fullTimeFlat(m.staff_id)
+      m.ftBasis = ft.basis; m.ftMonths = ft.months || 0; m.ftMonthly = ft.monthly
+      // Part-time / freelance: project the rest of the year at the average of their last 4 cutoffs (active staff only)
+      if (isFormer(m.staff_id) || !m.appCount) return
       remainingCutoffs.forEach(c => {
-        if (!countsFrom(startOf(m.staff_id), c.end)) return
-        const ft = typeAt(m.staff_id, c.start) === 'Full-time'
-        let amt
-        if (ft) amt = monthlyAt(m.staff_id, c.start) / 2
-        else { const last = m.recent.slice(-4); amt = last.length ? last.reduce((a, b) => a + b, 0) / last.length : 0 }   // PT / freelance: average of their last 4 cutoffs
+        if (!countsFrom(startOf(m.staff_id), c.end) || typeAt(m.staff_id, c.start) === 'Full-time') return
+        const last = m.recent.slice(-4)
+        const amt = last.length ? last.reduce((a, b) => a + b, 0) / last.length : 0
         if (amt > 0) { m.projTotal += amt; m.projCount++ }
       })
     })
     return Object.values(map).map(m => {
-      const basis = Math.max(0, r2(m.pastTotal + m.appTotal + m.projTotal))
+      const basis = Math.max(0, r2(m.pastTotal + m.appTotal + m.projTotal + m.ftBasis))
       const full = r2(basis / 12)
       const balance = Math.max(0, r2(full - m.alreadyPaid))
-      return { ...m, pastTotal: r2(m.pastTotal), appTotal: r2(m.appTotal), projTotal: r2(m.projTotal), adjTotal: r2(m.adjTotal), alreadyPaid: r2(m.alreadyPaid), basis, full, balance, notes: [...new Set(m.notes)] }
+      return { ...m, pastTotal: r2(m.pastTotal), appTotal: r2(m.appTotal), projTotal: r2(m.projTotal), ftBasis: r2(m.ftBasis), alreadyPaid: r2(m.alreadyPaid), basis, full, balance }
     }).filter(m => staffById[m.staff_id]).sort((a, b) => staffName(a.staff_id).localeCompare(staffName(b.staff_id)))
   }, [pastSlips, yearRuns, include, year, selectedCutoff.id, staffById, tenureById])
 
@@ -349,8 +366,9 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
                   <tr>
                     <th style={th}>Staff</th>
                     <th style={{ ...th, textAlign: 'right' }}>Past Payslips</th>
-                    <th style={{ ...th, textAlign: 'right' }}>App Payroll</th>
+                    <th style={{ ...th, textAlign: 'right' }}>Earned (PT / Freelance)</th>
                     <th style={{ ...th, textAlign: 'right' }}>Projected</th>
+                    <th style={{ ...th, textAlign: 'right' }}>Full-time (flat)</th>
                     <th style={{ ...th, textAlign: 'right' }}>Total Counted</th>
                     <th style={{ ...th, textAlign: 'right' }}>÷ 12</th>
                     <th style={{ ...th, textAlign: 'right' }}>Already Paid</th>
@@ -384,8 +402,9 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
                           )}
                         </td>
                         <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.pastTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.pastCount} slip(s)</div></td>
-                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.appTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.appCount} cutoff(s)</div>{m.adjTotal > 0 && <div title={m.notes.join('\n')} style={{ fontSize: 9, color: '#a06000', cursor: 'help' }}>incl. +{peso(m.adjTotal)} full-cutoff ⓘ</div>}</td>
+                        <td style={{ ...td, ...mono, textAlign: 'right', color: m.appCount ? 'var(--text-primary)' : 'var(--text-muted)' }}>{m.appCount ? peso(m.appTotal) : '—'}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.appCount} cutoff(s){m.ftCount ? ` · ${m.ftCount} full-time not added` : ''}</div></td>
                         <td style={{ ...td, ...mono, textAlign: 'right', color: m.projTotal ? 'var(--text-primary)' : 'var(--text-muted)' }}>{m.projTotal ? peso(m.projTotal) : '—'}{m.projCount > 0 && <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.projCount} cutoff(s) to go</div>}</td>
+                        <td style={{ ...td, ...mono, textAlign: 'right', color: m.ftBasis ? 'var(--text-primary)' : 'var(--text-muted)' }}>{m.ftBasis ? peso(m.ftBasis) : '—'}{m.ftBasis > 0 && <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{peso(m.ftMonthly)} × {m.ftMonths} mo.</div>}</td>
                         <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.basis)}</td>
                         <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.full)}</td>
                         <td style={{ ...td, ...mono, textAlign: 'right', color: m.alreadyPaid ? '#a06000' : 'var(--text-muted)' }}>{m.alreadyPaid ? '− ' + peso(m.alreadyPaid) : '—'}</td>
@@ -404,7 +423,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
                   })}
                   <tr style={{ background: 'var(--surface)' }}>
                     <td style={{ ...td, fontWeight: 700 }}>SUBTOTAL</td>
-                    <td style={td}></td><td style={td}></td><td style={td}></td>
+                    <td style={td}></td><td style={td}></td><td style={td}></td><td style={td}></td>
                     <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700 }}>{peso(r2(sub.basis))}</td>
                     <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700 }}>{peso(r2(sub.full))}</td>
                     <td style={td}></td>
@@ -472,8 +491,8 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
           </div>
           <div style={{ fontSize: 10, color: 'var(--text-muted)', alignSelf: 'center', maxWidth: 460 }}>
             📜 <b>Company memo:</b> Full-time — total basic salary earned ÷ 12 · Part-time — compensable hours × basic hourly rate ÷ 12 · Freelance — approved service hours × agreed hourly rate ÷ 12 (company-granted). Active employees only.
-            <div style={{ marginTop: 4 }}>Basic = Basic Pay + extra shifts (Additional Payment) − Late − Undertime. Holiday premiums, overtime, incentives and service charge are not basic.</div>
-            <div style={{ marginTop: 4 }}>🔮 <b>Projected</b> = the rest of {year} after the last saved payroll{remainingCutoffs.length ? ` (${remainingCutoffs.map(c => c.label).join(', ')})` : ''}: Full-time at half the monthly salary per cutoff, part-time / freelance at the average of their last 4 cutoffs. It's replaced by actual pay once those payrolls are saved.</div>
+            <div style={{ marginTop: 4 }}>💼 <b>Full-time is flat:</b> monthly salary × full-time months in {year} (from Employment History) — a full year = one month's salary. Absences, lates and extra shifts don't change it.</div>
+            <div style={{ marginTop: 4 }}>Part-time / freelance: Basic Pay + extra shifts − Late − Undertime for each cutoff. 🔮 <b>Projected</b> = their remaining {year} cutoffs{remainingCutoffs.length ? ` (${remainingCutoffs.map(c => c.label).join(', ')})` : ''} at the average of their last 4, replaced by actual pay once saved.</div>
             <div style={{ marginTop: 4 }}>✓ Your ticks are saved — staff see the same computation in their portal (My 13th Month).</div>
             <div style={{ marginTop: 4 }}>📅 Synced with each profile's <b>Employment History</b>: pay counts from their first position (or Starting Date, whichever is earlier). Staff whose history has ended, or who are marked former, are listed under Former.</div>
           </div>
