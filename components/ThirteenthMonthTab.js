@@ -70,6 +70,9 @@ function tenureOf(s, rows) {
 //  Full-time is paid FLAT (Alex, Dec 1 2026): monthly salary × full-time months in the year ÷ 12
 //  (a full year = one month's salary). Part-time / freelance periods use what they earned.
 
+// System / shared logins that are not people — never get a 13th Month.
+const NOT_STAFF = new Set(['test account', 'hr team'])
+
 const EMPTY_FORM = { id: null, staff_id: '', position: '', employment_type: 'Full-time', company: '', contract_id: '', rate: '', days_worked: '', basic_manual: false, period_label: '', period_start: '', period_end: '', basic_pay: '', additional_payment: '', holiday_pay: '', overtime: '', incentives: '', service_charge: '', late_deduction: '', undertime: '', net_pay: '', notes: '' }
 
 export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, savedRuns, setAdjustments, saveThirteenthMonth, showToast, peso, iStyle, rateOverrides }) {
@@ -323,7 +326,8 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
       const full = r2(basis / 12)
       const balance = Math.max(0, r2(full - m.alreadyPaid))
       return { ...m, pastTotal: r2(m.pastTotal), appTotal: r2(m.appTotal), projTotal: r2(m.projTotal), ftBasis: r2(m.ftBasis), alreadyPaid: r2(m.alreadyPaid), basis, full, balance }
-    }).filter(m => staffById[m.staff_id]).sort((a, b) => staffName(a.staff_id).localeCompare(staffName(b.staff_id)))
+    }).filter(m => staffById[m.staff_id] && !NOT_STAFF.has(`${staffById[m.staff_id].first_name || ''} ${staffById[m.staff_id].last_name || ''}`.trim().toLowerCase()))
+      .sort((a, b) => staffName(a.staff_id).localeCompare(staffName(b.staff_id)))
   }, [pastSlips, yearRuns, include, year, selectedCutoff.id, staffById, tenureById])
 
   const currentRows = calcRows.filter(m => !isFormer(m.staff_id))
