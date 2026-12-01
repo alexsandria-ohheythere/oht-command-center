@@ -378,7 +378,7 @@ export default function PayrollPage() {
     setLoading(true)
     const [{ data }, { data: hist }] = await Promise.all([
       supabase.from('staff').select('*'),
-      supabase.from('staff_employment_history').select('staff_id,role,employment_type,start_date,end_date,rate'),
+      supabase.from('staff_employment_history').select('staff_id,role,employment_type,start_date,end_date,rate,allowance'),
     ])
     setEmpHistory(hist || [])
     setStaff(data || [])
@@ -452,7 +452,7 @@ export default function PayrollPage() {
   // covering the cutoff overrides type / role / rate; with no row, the staff record is used.
   function effectiveStaff(s) {
     const rows = empHistory.filter(h => h.staff_id === s.id && h.start_date <= selectedCutoff.end && (!h.end_date || h.end_date >= selectedCutoff.start))
-    if (!rows.length) return s
+    if (!rows.length) return { ...s, allowance: 0 }
     const h = rows.sort((a, b) => b.start_date.localeCompare(a.start_date))[0]
     const type = h.employment_type || s.employment_type
     const rate = Number(h.rate) || 0
@@ -462,6 +462,7 @@ export default function PayrollPage() {
       role: h.role || s.role,
       monthly_pay: type === 'Full-time' ? (rate || (h.role === s.role && s.employment_type === 'Full-time' ? s.monthly_pay : 0)) : s.monthly_pay,
       contract_hourly_rate: type === 'Contract' ? (rate || null) : null,
+      allowance: Number(h.allowance) || 0,   // fixed amount per cutoff
       history_note: `${h.role || s.role} · ${type} (Employment History)`,
     }
   }
@@ -558,13 +559,16 @@ export default function PayrollPage() {
         const corrections = cutoffCorrectionsFor(s.id)
         const periodShifts = corrections.length ? applyAdjustmentsToShifts(periodShiftsRaw, corrections) : periodShiftsRaw
         const pay = computeCutoffPayroll(s, periodShifts, rateOverrides, selectedCutoff, reqDays)
+        // Allowance (Employment History) — fixed per cutoff, only on payslips where they actually worked
+        pay.allowance = pay.daysWorked > 0 ? round2(s.allowance || 0) : 0
+        pay.netPay = round2(pay.netPay + pay.allowance)
         return { staff:s, ts, periodShifts, pay, hasTimesheet:!!ts, saved, isLive:true }
       } else if (saved) {
         const isFT = (s.employment_type||'Full-time')==='Full-time'
         const savedReq = saved.required_days || reqDays
         const monthlyPay = s.monthly_pay || getBaseRate(s.employment_type||'Full-time', s.role, rateOverrides)?.monthly || 0
         const savedDaily = (isFT && monthlyPay>0) ? round2(monthlyPay/20) : getDailyRate(s.employment_type||'Full-time',s.role,rateOverrides)
-        const pay = { daysWorked:saved.days_worked, paidHours:parseFloat(saved.paid_hours), totalLateMins:saved.total_late_mins, lateCount:saved.late_count, bigLateCount:saved.big_late_count||0, gross:parseFloat(saved.gross), additionalPayment:parseFloat(saved.additional_payment)||0, holidayPay:parseFloat(saved.holiday_pay)||0, holidayUnworkedDays:saved.holiday_unworked_days||0, holidayDetails:[], basicPayDays:isFT?Math.min((saved.days_worked||0)+(saved.holiday_unworked_days||0),FULL_TIME_SHIFTS_PER_CUTOFF):(saved.days_worked||0), extraShiftDays:isFT?Math.max(0,(saved.days_worked||0)+(saved.holiday_unworked_days||0)-FULL_TIME_SHIFTS_PER_CUTOFF):0, lateDeduction:parseFloat(saved.late_deduction), sss:parseFloat(saved.sss), philhealth:parseFloat(saved.philhealth), pagibig:parseFloat(saved.pagibig), tax:parseFloat(saved.tax), sssEmployer:round2(parseFloat(saved.sss||0) * (9.5/4.5)), philhealthEmployer:parseFloat(saved.philhealth), pagibigEmployer:parseFloat(saved.pagibig), totalDeductions:parseFloat(saved.total_deductions), netPay:parseFloat(saved.net_pay), eligible:saved.service_charge_eligible, dailyRate:savedDaily, hourlyRate:round2(savedDaily/8), requiredDays:savedReq, noSchedule:false }
+        const pay = { daysWorked:saved.days_worked, paidHours:parseFloat(saved.paid_hours), totalLateMins:saved.total_late_mins, lateCount:saved.late_count, bigLateCount:saved.big_late_count||0, gross:parseFloat(saved.gross), additionalPayment:parseFloat(saved.additional_payment)||0, holidayPay:parseFloat(saved.holiday_pay)||0, holidayUnworkedDays:saved.holiday_unworked_days||0, holidayDetails:[], basicPayDays:isFT?Math.min((saved.days_worked||0)+(saved.holiday_unworked_days||0),FULL_TIME_SHIFTS_PER_CUTOFF):(saved.days_worked||0), extraShiftDays:isFT?Math.max(0,(saved.days_worked||0)+(saved.holiday_unworked_days||0)-FULL_TIME_SHIFTS_PER_CUTOFF):0, lateDeduction:parseFloat(saved.late_deduction), sss:parseFloat(saved.sss), philhealth:parseFloat(saved.philhealth), pagibig:parseFloat(saved.pagibig), tax:parseFloat(saved.tax), sssEmployer:round2(parseFloat(saved.sss||0) * (9.5/4.5)), philhealthEmployer:parseFloat(saved.philhealth), pagibigEmployer:parseFloat(saved.pagibig), totalDeductions:parseFloat(saved.total_deductions), netPay:parseFloat(saved.net_pay), allowance:parseFloat(saved.allowance)||0, eligible:saved.service_charge_eligible, dailyRate:savedDaily, hourlyRate:round2(savedDaily/8), requiredDays:savedReq, noSchedule:false }
         // Holiday pay for SAVED cutoffs: re-check against the archived timesheet so a cutoff saved
         // before holiday pay existed (or before a holiday was added in /holidays) still shows it.
         // `holidayFix` holds what's missing; "Apply holiday pay" on the Payslips tab writes it to
@@ -661,8 +665,8 @@ export default function PayrollPage() {
       // stale the moment any Incentives/Overtime/Undertime exist, same class of bug already
       // fixed once for Service Charge. Mirrors the Payslips card's own netPay formula exactly.
       const refund = round2(pendingRefundFor(r.staff.id))
-      const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + incentives + overtime + thirteenthMonth + prevServiceCharge + refund - r.pay.totalDeductions - undertime))
-      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, company:(adj.company || r.saved?.company || r.staff.company || null), days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund, undertime, updated_at:new Date().toISOString() })
+      const netPay = Math.max(0, round2(r.pay.gross + r.pay.additionalPayment + (r.pay.holidayPay||0) + (r.pay.allowance||0) + incentives + overtime + thirteenthMonth + prevServiceCharge + refund - r.pay.totalDeductions - undertime))
+      return ({ cutoff_id:selectedCutoff.id, cutoff_label:selectedCutoff.label, cutoff_start:selectedCutoff.start, cutoff_end:selectedCutoff.end, staff_id:r.staff.id, company:(adj.company || r.saved?.company || r.staff.company || null), days_worked:r.pay.daysWorked, paid_hours:r.pay.paidHours, total_late_mins:r.pay.totalLateMins, late_count:r.pay.lateCount, big_late_count:r.pay.bigLateCount||0, gross:r.pay.gross, additional_payment:r.pay.additionalPayment||0, holiday_pay:r.pay.holidayPay||0, holiday_unworked_days:r.pay.holidayUnworkedDays||0, allowance:r.pay.allowance||0, late_deduction:r.pay.lateDeduction, sss:r.pay.sss, philhealth:r.pay.philhealth, pagibig:r.pay.pagibig, tax:r.pay.tax, total_deductions:r.pay.totalDeductions, net_pay:netPay, service_charge_eligible:r.pay.eligible, required_days:r.pay.requiredDays||0, incentives, overtime, thirteenth_month:thirteenthMonth, refund, undertime, updated_at:new Date().toISOString() })
     })
     const { error } = await supabase.from('payroll_runs').upsert(upsertData, { onConflict:'cutoff_id,staff_id' })
     if (error) { showToast('❌',error.message); setSaving(false); return }
@@ -762,6 +766,7 @@ export default function PayrollPage() {
         gross: r.pay.gross,
         additional_payment: r.pay.additionalPayment || 0,
         holiday_pay: r.pay.holidayPay || 0,
+        allowance: r.pay.allowance || 0,
         sss: r.pay.sss, philhealth: r.pay.philhealth, pagibig: r.pay.pagibig, tax: r.pay.tax,
         late_deduction: r.pay.lateDeduction,
         incentives: r.saved ? saved.incentives : (parseFloat(adj.incentives)||0),
@@ -1252,8 +1257,8 @@ export default function PayrollPage() {
   function exportCSV() {
     const rows = buildPayrollRows()
     const data = [
-      ['Name','Role','Type','Company','Days','Paid Hours','Late (mins)','Basic (Gross)','Additional Payment (Extra Shifts)','Holiday Pay','Late Deduction','SSS','PhilHealth','Pag-IBIG','Tax','Total Deductions','Service Charge','13th Month Pay','Net Pay','SC Eligible'],
-      ...rows.map(r => [`${r.staff.last_name}, ${r.staff.first_name}`,r.staff.role,r.staff.employment_type||'Full-time',`"${payslipCompanyFor(r)}"`,r.pay.daysWorked,r.pay.paidHours.toFixed(2),r.pay.totalLateMins,r.pay.gross,r.pay.additionalPayment||0,r.pay.holidayPay||0,r.pay.lateDeduction,r.pay.sss,r.pay.philhealth,r.pay.pagibig,r.pay.tax,r.pay.totalDeductions,parseFloat(r.saved?.service_charge)||0,parseFloat(r.saved?.thirteenth_month)||0,r.pay.netPay,r.pay.eligible?'Yes':'No'])
+      ['Name','Role','Type','Company','Days','Paid Hours','Late (mins)','Basic (Gross)','Additional Payment (Extra Shifts)','Holiday Pay','Allowance','Late Deduction','SSS','PhilHealth','Pag-IBIG','Tax','Total Deductions','Service Charge','13th Month Pay','Net Pay','SC Eligible'],
+      ...rows.map(r => [`${r.staff.last_name}, ${r.staff.first_name}`,r.staff.role,r.staff.employment_type||'Full-time',`"${payslipCompanyFor(r)}"`,r.pay.daysWorked,r.pay.paidHours.toFixed(2),r.pay.totalLateMins,r.pay.gross,r.pay.additionalPayment||0,r.pay.holidayPay||0,r.pay.allowance||0,r.pay.lateDeduction,r.pay.sss,r.pay.philhealth,r.pay.pagibig,r.pay.tax,r.pay.totalDeductions,parseFloat(r.saved?.service_charge)||0,parseFloat(r.saved?.thirteenth_month)||0,r.pay.netPay,r.pay.eligible?'Yes':'No'])
     ]
     const csv = data.map(r=>r.join(',')).join('\n')
     const blob = new Blob([csv],{type:'text/csv'})
@@ -1789,6 +1794,7 @@ export default function PayrollPage() {
                   const isFT = (r.staff.employment_type||'Full-time')==='Full-time'
                   const additionalPayment = r.pay.additionalPayment || 0
                   const holidayPay = r.pay.holidayPay || 0
+                  const allowance = r.pay.allowance || 0
                   // No standalone "Refund" line — an approved refund is folded straight into what
                   // it's actually correcting: extra hours worked add into Basic, and a late-minutes
                   // correction reduces Late directly, so the payslip shows the real numbers instead
@@ -1796,7 +1802,7 @@ export default function PayrollPage() {
                   const { lateRefundNet, basicTopUp } = refundComponentsFor(r)
                   const basicPay = r.pay.gross + basicTopUp
                   const actualLateDeduction = Math.max(0, round2(r.pay.lateDeduction - lateRefundNet))
-                  const grossPay = basicPay + additionalPayment + holidayPay + incentives + overtime + thirteenthMonth + serviceCharge
+                  const grossPay = basicPay + additionalPayment + holidayPay + allowance + incentives + overtime + thirteenthMonth + serviceCharge
                   const govDed = r.pay.sss + r.pay.philhealth + r.pay.pagibig + r.pay.tax
                   // For full-time, unpaid missed days are already excluded from gross (rate × daysWorked),
                   // so absence is NOT subtracted again here. Late/undertime still apply.
@@ -1863,6 +1869,12 @@ export default function PayrollPage() {
                           <div style={{display:'flex',justifyContent:'space-between',fontSize:10,padding:'2px 0',color:'var(--matcha-dark)',fontWeight:600}}>
                             <span>Holiday Pay</span>
                             <span style={{fontFamily:"'DM Mono',monospace"}}>{peso(holidayPay)}</span>
+                          </div>
+                        )}
+                        {allowance>0 && (
+                          <div style={{display:'flex',justifyContent:'space-between',fontSize:10,padding:'2px 0',color:'var(--matcha-dark)',fontWeight:600}}>
+                            <span>Allowance</span>
+                            <span style={{fontFamily:"'DM Mono',monospace"}}>{peso(allowance)}</span>
                           </div>
                         )}
                         {isFT && (r.pay.holidayDetails||[]).map(h=>(
