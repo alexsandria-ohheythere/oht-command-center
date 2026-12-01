@@ -12,6 +12,7 @@ import { createClient } from '../../../lib/supabase'
 import { getDailyRate } from '../../../lib/payroll'
 import { generatePayslipPDF, buildPayslipRun } from '../../../lib/payslipPdf'
 import EmploymentHistory from '../../../components/EmploymentHistory'
+import AttendanceSummary from '../../../components/AttendanceSummary'
 
 const ROLE_COLORS = {
   'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a90c4',
@@ -621,12 +622,7 @@ export default function StaffProfilePage() {
                 )}
                 {govMsg && <p style={{ fontSize:11, color: govMsg.ok?'#4a7a1e':'#c0392b', margin:'8px 0 0' }}>{govMsg.text}</p>}
               </Section>
-              <Section title="Attendance">
-                <Field label="Late minutes" value={staff.late_minutes} />
-                <Field label="Absent days" value={staff.absent_days} />
-                <Field label="Late count this month" value={staff.late_count_this_month} />
-                <Field label="Violation count" value={staff.violation_count} />
-              </Section>
+              <AttendanceSummary staff={staff} payroll={payroll} />
             </Grid>
             <EmploymentHistory staff={staff} isHR={isHR} onStaffUpdated={patch => setStaff(prev => ({ ...prev, ...patch }))} />
           </div>
