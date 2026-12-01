@@ -49,6 +49,18 @@ function monthsInYear(startDate, separationDate, year) {
   return Math.round((days / 30.4375) * 10) / 10
 }
 const fmtStart = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }) : ''
+const TYPE_SHORT = { 'Full-time': 'FT', 'Part-time': 'PT', 'Freelancer': 'Freelance', 'Contract': 'Contract' }
+// Employment window from the profile's Employment History (staff_employment_history).
+// Start = earliest of the first history row and the profile Starting Date; end = last row's
+// end date when every row has ended (otherwise still employed), else the separation date.
+function tenureOf(s, rows) {
+  const hist = (rows || []).slice().sort((a, b) => (a.start_date || '').localeCompare(b.start_date || ''))
+  const starts = [hist[0]?.start_date, s?.start_date].filter(Boolean).sort()
+  const start = starts[0] || null
+  let end = s?.separation_date || null
+  if (hist.length) end = hist.some(h => !h.end_date) ? null : hist.map(h => h.end_date).sort().pop()
+  return { start, end, hist }
+}
 
 const EMPTY_FORM = { id: null, staff_id: '', position: '', employment_type: 'Full-time', company: '', contract_id: '', rate: '', days_worked: '', basic_manual: false, period_label: '', period_start: '', period_end: '', basic_pay: '', additional_payment: '', holiday_pay: '', overtime: '', incentives: '', service_charge: '', late_deduction: '', undertime: '', net_pay: '', notes: '' }
 
@@ -63,8 +75,14 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
   const [include, setInclude]       = useState({ basic: true, additional: false, holiday: false, overtime: false, incentives: false, sc: false, late: true, undertime: true })
   const [applying, setApplying]     = useState(null)
   const [contracts, setContracts]   = useState([])
+  const [empHistory, setEmpHistory] = useState([])
 
-  useEffect(() => { fetchPastSlips(); fetchContracts(); fetchIncludeSetting() }, [])
+  useEffect(() => { fetchPastSlips(); fetchContracts(); fetchIncludeSetting(); fetchHistory() }, [])
+
+  async function fetchHistory() {
+    const { data } = await supabase.from('staff_employment_history').select('staff_id,role,employment_type,start_date,end_date').order('start_date')
+    setEmpHistory(data || [])
+  }
 
   // The ticked components are saved to Settings so the Staff Portal's "My 13th Month"
   // page computes it exactly the same way you do here.
@@ -100,6 +118,11 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
   }
 
   const staffById = useMemo(() => Object.fromEntries((staff || []).map(s => [s.id, s])), [staff])
+  const tenureById = useMemo(() => {
+    const byStaff = {}
+    empHistory.forEach(h => { (byStaff[h.staff_id] = byStaff[h.staff_id] || []).push(h) })
+    return Object.fromEntries((staff || []).map(s => [s.id, tenureOf(s, byStaff[s.id])]))
+  }, [staff, empHistory])
   const staffName = id => { const s = staffById[id]; return s ? `${s.last_name}, ${s.first_name}${s.nickname ? ` (${s.nickname})` : ''}` : 'Unknown staff' }
   const sortedStaff = useMemo(() => [...(staff || [])].sort((a, b) => (a.last_name || '').localeCompare(b.last_name || '')), [staff])
 
@@ -208,7 +231,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
   const calcRows = useMemo(() => {
     const map = {}
     const ensure = id => (map[id] = map[id] || { staff_id: id, pastTotal: 0, pastCount: 0, appTotal: 0, appCount: 0, alreadyPaid: 0, skipped: 0 })
-    const startOf = id => staffById[id]?.start_date || null
+    const startOf = id => tenureById[id]?.start || null
     pastSlips.filter(p => (p.period_end || '').slice(0, 4) === year).forEach(p => {
       const m = ensure(p.staff_id)
       if (!countsFrom(startOf(p.staff_id), p.period_end)) { m.skipped++; return }
@@ -227,7 +250,16 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
       const balance = Math.max(0, r2(full - m.alreadyPaid))
       return { ...m, pastTotal: r2(m.pastTotal), appTotal: r2(m.appTotal), alreadyPaid: r2(m.alreadyPaid), basis, full, balance }
     }).filter(m => staffById[m.staff_id]).sort((a, b) => staffName(a.staff_id).localeCompare(staffName(b.staff_id)))
-  }, [pastSlips, yearRuns, include, year, selectedCutoff.id, staffById])
+  }, [pastSlips, yearRuns, include, year, selectedCutoff.id, staffById, tenureById])
+
+  // Current vs former: former = marked former on the profile, or their Employment History has ended.
+  const today = new Date().toISOString().slice(0, 10)
+  const isFormer = id => {
+    const s = staffById[id], t = tenureById[id]
+    return (s?.status || '').toLowerCase() === 'former' || (!!t?.end && t.end < today)
+  }
+  const currentRows = calcRows.filter(m => !isFormer(m.staff_id))
+  const formerRows  = calcRows.filter(m => isFormer(m.staff_id))
 
   const totals = calcRows.reduce((t, m) => ({ basis: t.basis + m.basis, full: t.full + m.full, balance: t.balance + m.balance }), { basis: 0, full: 0, balance: 0 })
 
@@ -255,6 +287,79 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
     }
     setApplying(null)
     showToast('🎁', `13th Month applied to ${list.length} payslip(s) for ${selectedCutoff.label}`)
+  }
+
+  function renderTable(rows) {
+    const sub = rows.reduce((t, m) => ({ basis: t.basis + m.basis, full: t.full + m.full, balance: t.balance + m.balance }), { basis: 0, full: 0, balance: 0 })
+    return (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead style={{ background: 'var(--espresso)' }}>
+                  <tr>
+                    <th style={th}>Staff</th>
+                    <th style={{ ...th, textAlign: 'right' }}>Past Payslips</th>
+                    <th style={{ ...th, textAlign: 'right' }}>App Payroll</th>
+                    <th style={{ ...th, textAlign: 'right' }}>Total Counted</th>
+                    <th style={{ ...th, textAlign: 'right' }}>÷ 12</th>
+                    <th style={{ ...th, textAlign: 'right' }}>Already Paid</th>
+                    <th style={{ ...th, textAlign: 'right' }}>To Pay</th>
+                    <th style={th}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(m => {
+                    const savedRun = savedRuns.find(x => x.staff_id === m.staff_id)
+                    const onSlip = savedRun ? num(savedRun.thirteenth_month) : null
+                    const done = onSlip !== null && r2(onSlip) === m.balance && m.balance > 0
+                    const s = staffById[m.staff_id]
+                    const ten = tenureById[m.staff_id]
+                    return (
+                      <tr key={m.staff_id}>
+                        <td style={td}>
+                          <div style={{ fontWeight: 600 }}>{staffName(m.staff_id)}</div>
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{s?.role || '—'} · {s?.employment_type || 'Full-time'}</div>
+                          {ten?.start
+                            ? <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{ten.end ? `${fmtStart(ten.start)} – ${fmtStart(ten.end)}` : `Started ${fmtStart(ten.start)}`} · {monthsInYear(ten.start, ten.end, year)} mo. in {year}{m.skipped ? ` · ${m.skipped} slip(s) before start not counted` : ''}</div>
+                            : <div style={{ fontSize: 10, color: '#a06000' }}>⚠️ No starting date — set it on their profile</div>}
+                          {ten?.hist?.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                              {ten.hist.filter(h => !h.end_date || h.end_date >= `${year}-01-01`).filter(h => (h.start_date || '') <= `${year}-12-31`).map((h, i) => (
+                                <span key={i} title={`${h.role || ''} · ${h.employment_type || ''}`} style={{ fontSize: 9, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 6, padding: '1px 6px', color: 'var(--text-secondary, var(--text-muted))', whiteSpace: 'nowrap' }}>
+                                  {TYPE_SHORT[h.employment_type] || h.employment_type || '—'} {h.role || ''} · {fmtStart(h.start_date)} – {h.end_date ? fmtStart(h.end_date) : 'now'}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.pastTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.pastCount} slip(s)</div></td>
+                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.appTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.appCount} cutoff(s)</div></td>
+                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.basis)}</td>
+                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.full)}</td>
+                        <td style={{ ...td, ...mono, textAlign: 'right', color: m.alreadyPaid ? '#a06000' : 'var(--text-muted)' }}>{m.alreadyPaid ? '− ' + peso(m.alreadyPaid) : '—'}</td>
+                        <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700, color: 'var(--matcha-dark)' }}>{peso(m.balance)}</td>
+                        <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                          {done
+                            ? <span style={{ fontSize: 11, color: 'var(--matcha-dark)', fontWeight: 700 }}>✓ On payslip</span>
+                            : <button disabled={!!applying || m.balance <= 0} onClick={() => applyOne(m)} style={{ background: 'var(--matcha)', border: 'none', color: 'white', borderRadius: 7, padding: '6px 11px', fontSize: 11, fontWeight: 700, cursor: m.balance > 0 ? 'pointer' : 'default', opacity: m.balance > 0 ? 1 : 0.4, fontFamily: "'DM Sans',sans-serif" }}>
+                                {applying === m.staff_id ? 'Applying…' : 'Apply'}
+                              </button>}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  <tr style={{ background: 'var(--surface)' }}>
+                    <td style={{ ...td, fontWeight: 700 }}>SUBTOTAL</td>
+                    <td style={td}></td><td style={td}></td>
+                    <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700 }}>{peso(r2(sub.basis))}</td>
+                    <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700 }}>{peso(r2(sub.full))}</td>
+                    <td style={td}></td>
+                    <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700, color: 'var(--matcha-dark)' }}>{peso(r2(sub.balance))}</td>
+                    <td style={td}></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+    )
   }
 
   // ── UI ─────────────────────────────────────────────────────────────
@@ -313,7 +418,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
           <div style={{ fontSize: 10, color: 'var(--text-muted)', alignSelf: 'center', maxWidth: 260 }}>
             💡 PH law (DOLE) minimum: <b>Basic Pay</b> minus Late and Undertime, ÷ 12. Ticking more is more generous.
             <div style={{ marginTop: 4 }}>✓ Your ticks are saved — staff see the same computation in their portal (My 13th Month).</div>
-            <div style={{ marginTop: 4 }}>📅 Only pay from each staff's <b>Starting Date</b> onward counts (set it on their profile → Employment).</div>
+            <div style={{ marginTop: 4 }}>📅 Synced with each profile's <b>Employment History</b>: pay counts from their first position (or Starting Date, whichever is earlier). Staff whose history has ended, or who are marked former, are listed under Former.</div>
           </div>
         </div>
 
@@ -321,69 +426,21 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
           <div style={{ textAlign: 'center', padding: '30px 0', color: 'var(--text-muted)', fontSize: 12 }}>No payslips found for {year} yet.</div>
         ) : (
           <>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                <thead style={{ background: 'var(--espresso)' }}>
-                  <tr>
-                    <th style={th}>Staff</th>
-                    <th style={{ ...th, textAlign: 'right' }}>Past Payslips</th>
-                    <th style={{ ...th, textAlign: 'right' }}>App Payroll</th>
-                    <th style={{ ...th, textAlign: 'right' }}>Total Counted</th>
-                    <th style={{ ...th, textAlign: 'right' }}>÷ 12</th>
-                    <th style={{ ...th, textAlign: 'right' }}>Already Paid</th>
-                    <th style={{ ...th, textAlign: 'right' }}>To Pay</th>
-                    <th style={th}></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {calcRows.map(m => {
-                    const savedRun = savedRuns.find(x => x.staff_id === m.staff_id)
-                    const onSlip = savedRun ? num(savedRun.thirteenth_month) : null
-                    const done = onSlip !== null && r2(onSlip) === m.balance && m.balance > 0
-                    const s = staffById[m.staff_id]
-                    return (
-                      <tr key={m.staff_id}>
-                        <td style={td}>
-                          <div style={{ fontWeight: 600 }}>{staffName(m.staff_id)}</div>
-                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{s?.role || '—'} · {s?.employment_type || 'Full-time'}</div>
-                          {s?.start_date
-                            ? <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Started {fmtStart(s.start_date)} · {monthsInYear(s.start_date, s.separation_date, year)} mo. in {year}{m.skipped ? ` · ${m.skipped} slip(s) before start not counted` : ''}</div>
-                            : <div style={{ fontSize: 10, color: '#a06000' }}>⚠️ No starting date — set it on their profile</div>}
-                        </td>
-                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.pastTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.pastCount} slip(s)</div></td>
-                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.appTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.appCount} cutoff(s)</div></td>
-                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.basis)}</td>
-                        <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.full)}</td>
-                        <td style={{ ...td, ...mono, textAlign: 'right', color: m.alreadyPaid ? '#a06000' : 'var(--text-muted)' }}>{m.alreadyPaid ? '− ' + peso(m.alreadyPaid) : '—'}</td>
-                        <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700, color: 'var(--matcha-dark)' }}>{peso(m.balance)}</td>
-                        <td style={{ ...td, whiteSpace: 'nowrap' }}>
-                          {done
-                            ? <span style={{ fontSize: 11, color: 'var(--matcha-dark)', fontWeight: 700 }}>✓ On payslip</span>
-                            : <button disabled={!!applying || m.balance <= 0} onClick={() => applyOne(m)} style={{ background: 'var(--matcha)', border: 'none', color: 'white', borderRadius: 7, padding: '6px 11px', fontSize: 11, fontWeight: 700, cursor: m.balance > 0 ? 'pointer' : 'default', opacity: m.balance > 0 ? 1 : 0.4, fontFamily: "'DM Sans',sans-serif" }}>
-                                {applying === m.staff_id ? 'Applying…' : 'Apply'}
-                              </button>}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                  <tr style={{ background: 'var(--surface)' }}>
-                    <td style={{ ...td, fontWeight: 700 }}>TOTAL</td>
-                    <td style={td}></td><td style={td}></td>
-                    <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700 }}>{peso(r2(totals.basis))}</td>
-                    <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700 }}>{peso(r2(totals.full))}</td>
-                    <td style={td}></td>
-                    <td style={{ ...td, ...mono, textAlign: 'right', fontWeight: 700, color: 'var(--matcha-dark)' }}>{peso(r2(totals.balance))}</td>
-                    <td style={td}></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            {[['🟢 Current employees', currentRows], ['📦 Former employees', formerRows]].map(([title, rows]) => rows.length > 0 && (
+              <div key={title} style={{ marginBottom: 16 }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, margin: '4px 0 8px' }}>
+                  <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>{title}</span>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{rows.length} staff · to pay {peso(r2(rows.reduce((t, m) => t + m.balance, 0)))}</span>
+                </div>
+                {renderTable(rows)}
+              </div>
+            ))}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, gap: 10, flexWrap: 'wrap' }}>
               <div style={{ fontSize: 10, color: 'var(--text-muted)', maxWidth: 560 }}>
                 "Already Paid" = 13th Month already put on other {year} cutoffs (e.g. an advance) — it's taken off "To Pay". Staff with no saved payroll for {selectedCutoff.label} get it as a pending amount — Save Payroll to keep it.
               </div>
               <button onClick={applyAll} disabled={!!applying} style={{ background: 'var(--matcha-dark)', border: 'none', color: 'white', borderRadius: 8, padding: '9px 16px', fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: "'DM Sans',sans-serif" }}>
-                {applying === 'all' ? 'Applying…' : `🎁 Apply all to ${selectedCutoff.label}`}
+                {applying === 'all' ? 'Applying…' : `🎁 Apply all (${peso(r2(totals.balance))}) to ${selectedCutoff.label}`}
               </button>
             </div>
           </>
