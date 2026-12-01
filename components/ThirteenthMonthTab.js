@@ -34,6 +34,22 @@ const PAY_COMPANIES = ['OH HEY THERE Corp.', 'OHT Cafe', 'OHT Advertising Servic
 const ALL_ROLES = ['Cafe Supervisor', 'Cafe Operations Support', 'Senior Barista', 'Junior Barista - Milk Station', 'Junior Barista - Cashier', 'Executive Chef', 'Sous Chef', 'Kitchen Staff', 'R&D Specialist']
 // Contract salary is free text ("PHP 17,000", "₱850/day") — pull out the number
 const parseSalary = v => { const m = String(v || '').replace(/,/g, '').match(/\d+(\.\d+)?/); return m ? parseFloat(m[0]) : 0 }
+// Starting date (staff.start_date) — only pay on/after it counts toward 13th Month.
+// A payslip counts when its period END is on/after the starting date.
+const countsFrom = (startDate, periodEnd) => !startDate || !periodEnd || periodEnd >= startDate
+// Months of service within the year (start → today / year-end / last day), for display only.
+function monthsInYear(startDate, separationDate, year) {
+  const yStart = `${year}-01-01`, yEnd = `${year}-12-31`
+  const today = new Date().toISOString().slice(0, 10)
+  const from = startDate && startDate > yStart ? startDate : yStart
+  let to = today < yEnd ? today : yEnd
+  if (separationDate && separationDate < to) to = separationDate
+  if (to < from) return 0
+  const days = (new Date(to) - new Date(from)) / 86400000 + 1
+  return Math.round((days / 30.4375) * 10) / 10
+}
+const fmtStart = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }) : ''
+
 const EMPTY_FORM = { id: null, staff_id: '', position: '', employment_type: 'Full-time', company: '', contract_id: '', rate: '', days_worked: '', basic_manual: false, period_label: '', period_start: '', period_end: '', basic_pay: '', additional_payment: '', holiday_pay: '', overtime: '', incentives: '', service_charge: '', late_deduction: '', undertime: '', net_pay: '', notes: '' }
 
 export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, savedRuns, setAdjustments, saveThirteenthMonth, showToast, peso, iStyle, rateOverrides }) {
@@ -191,12 +207,17 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
 
   const calcRows = useMemo(() => {
     const map = {}
-    const ensure = id => (map[id] = map[id] || { staff_id: id, pastTotal: 0, pastCount: 0, appTotal: 0, appCount: 0, alreadyPaid: 0 })
+    const ensure = id => (map[id] = map[id] || { staff_id: id, pastTotal: 0, pastCount: 0, appTotal: 0, appCount: 0, alreadyPaid: 0, skipped: 0 })
+    const startOf = id => staffById[id]?.start_date || null
     pastSlips.filter(p => (p.period_end || '').slice(0, 4) === year).forEach(p => {
-      const m = ensure(p.staff_id); m.pastTotal += amountOf(p, 'past'); m.pastCount++
+      const m = ensure(p.staff_id)
+      if (!countsFrom(startOf(p.staff_id), p.period_end)) { m.skipped++; return }
+      m.pastTotal += amountOf(p, 'past'); m.pastCount++
     })
     yearRuns.forEach(run => {
-      const m = ensure(run.staff_id); m.appTotal += amountOf(run, 'run'); m.appCount++
+      const m = ensure(run.staff_id)
+      if (!countsFrom(startOf(run.staff_id), run.cutoff_end)) m.skipped++
+      else { m.appTotal += amountOf(run, 'run'); m.appCount++ }
       // 13th month already put on OTHER cutoffs this year (e.g. an advance) — subtracted from the balance
       if (String(run.cutoff_id) !== String(selectedCutoff.id)) m.alreadyPaid += num(run.thirteenth_month)
     })
@@ -292,6 +313,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
           <div style={{ fontSize: 10, color: 'var(--text-muted)', alignSelf: 'center', maxWidth: 260 }}>
             💡 PH law (DOLE) minimum: <b>Basic Pay</b> minus Late and Undertime, ÷ 12. Ticking more is more generous.
             <div style={{ marginTop: 4 }}>✓ Your ticks are saved — staff see the same computation in their portal (My 13th Month).</div>
+            <div style={{ marginTop: 4 }}>📅 Only pay from each staff's <b>Starting Date</b> onward counts (set it on their profile → Employment).</div>
           </div>
         </div>
 
@@ -324,6 +346,9 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
                         <td style={td}>
                           <div style={{ fontWeight: 600 }}>{staffName(m.staff_id)}</div>
                           <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{s?.role || '—'} · {s?.employment_type || 'Full-time'}</div>
+                          {s?.start_date
+                            ? <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Started {fmtStart(s.start_date)} · {monthsInYear(s.start_date, s.separation_date, year)} mo. in {year}{m.skipped ? ` · ${m.skipped} slip(s) before start not counted` : ''}</div>
+                            : <div style={{ fontSize: 10, color: '#a06000' }}>⚠️ No starting date — set it on their profile</div>}
                         </td>
                         <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.pastTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.pastCount} slip(s)</div></td>
                         <td style={{ ...td, ...mono, textAlign: 'right' }}>{peso(m.appTotal)}<div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{m.appCount} cutoff(s)</div></td>
