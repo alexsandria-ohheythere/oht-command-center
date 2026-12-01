@@ -8,7 +8,7 @@ import { createClient } from '../lib/supabase'
 // "Record promotion / change" closes the current position the day before the effective date,
 // opens the new one, and updates the staff record (role, type, company, monthly pay) to match.
 
-const ROLES = ['Managing Director','CEO','Cafe Supervisor','Cafe Operations Support','Senior Barista','Junior Barista - Milk Station','Junior Barista - Cashier','Executive Chef','Sous Chef','Kitchen Staff','R&D Specialist']
+const ROLES = ['Managing Director','CEO','Cafe Supervisor','Cafe Operations Support','Senior Barista','Junior Barista - Milk Station','Junior Barista - Cashier','Executive Chef','Sous Chef','Kitchen Staff','R&D Specialist','HR Assistant']
 const TYPES = ['Full-time','Part-time','Freelancer','Contract']
 const COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
 const CHANGE_TYPES = ['Hired','Promotion','Change of status','Transfer','Salary adjustment','Re-hired','Other']
