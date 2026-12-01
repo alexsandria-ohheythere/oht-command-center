@@ -75,7 +75,7 @@ function EditSelect({ label, value, onChange, options, blank }) {
 }
 
 // Same lists as the Staff Directory (app/staff/page.js)
-const ROLES = ['Managing Director','CEO','Cafe Supervisor','Cafe Operations Support','Senior Barista','Junior Barista - Milk Station','Junior Barista - Cashier','Executive Chef','Sous Chef','Kitchen Staff','R&D Specialist']
+const ROLES = ['Managing Director','CEO','Cafe Supervisor','Cafe Operations Support','Senior Barista','Junior Barista - Milk Station','Junior Barista - Cashier','Executive Chef','Sous Chef','Kitchen Staff','R&D Specialist','HR Assistant']
 const EMPLOYMENT_TYPES = ['Full-time','Part-time','Freelancer']
 const COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
 const intOrNull = v => (v === '' || v == null) ? null : (parseInt(v, 10) || 0)
