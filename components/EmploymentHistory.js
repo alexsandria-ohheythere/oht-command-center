@@ -9,7 +9,7 @@ import { createClient } from '../lib/supabase'
 // opens the new one, and updates the staff record (role, type, company, monthly pay) to match.
 
 const ROLES = ['Managing Director','CEO','Cafe Supervisor','Cafe Operations Support','Senior Barista','Junior Barista - Milk Station','Junior Barista - Cashier','Executive Chef','Sous Chef','Kitchen Staff','R&D Specialist']
-const TYPES = ['Full-time','Part-time','Freelancer']
+const TYPES = ['Full-time','Part-time','Freelancer','Contract']
 const COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
 const CHANGE_TYPES = ['Hired','Promotion','Change of status','Transfer','Salary adjustment','Re-hired','Other']
 const CHANGE_COLORS = { 'Hired':'#4a90c4', 'Promotion':'#7ab648', 'Change of status':'#b06af5', 'Transfer':'#d4a843', 'Salary adjustment':'#2d7a6a', 'Re-hired':'#4a90c4', 'Other':'#7a6a50' }
@@ -26,7 +26,7 @@ function duration(start, end) {
   return [y ? `${y} yr${y > 1 ? 's' : ''}` : '', m ? `${m} mo${m > 1 ? 's' : ''}` : ''].filter(Boolean).join(' ')
 }
 const peso = n => '₱' + Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const rateLabel = (rate, type) => rate ? `${peso(rate)}${type === 'Full-time' ? '/mo' : '/day'}` : ''
+const rateLabel = (rate, type) => rate ? `${peso(rate)}${type === 'Full-time' ? '/mo' : type === 'Contract' ? '/hr' : '/day'}` : ''
 
 const lbl = { fontSize: 10, fontWeight: 700, letterSpacing: 1, textTransform: 'uppercase', color: 'var(--text-muted)', margin: '0 0 3px', display: 'block' }
 const inp = { width: '100%', boxSizing: 'border-box', fontSize: 13, padding: '6px 9px', border: '1px solid var(--border)', borderRadius: 7, background: 'var(--surface)', fontFamily: "'DM Sans',sans-serif", color: 'var(--text-primary)', outline: 'none' }
@@ -230,7 +230,7 @@ export default function EmploymentHistory({ staff, isHR, onStaffUpdated }) {
               <Sel label="Company" value={form.company} onChange={set('company')} options={COMPANIES} blank="—" />
               <Inp label={mode === 'promote' ? 'Effective date' : 'Start date'} type="date" value={form.start_date} onChange={set('start_date')} />
               {mode !== 'promote' && <Inp label="End date" type="date" value={form.end_date} onChange={set('end_date')} />}
-              {!isHR && <Inp label={form.employment_type === 'Full-time' ? 'Monthly salary (optional)' : 'Daily rate (optional)'} type="number" value={form.rate} onChange={set('rate')} placeholder="0.00" />}
+              {!isHR && <Inp label={form.employment_type === 'Full-time' ? 'Monthly salary (optional)' : form.employment_type === 'Contract' ? 'Hourly rate (default ₱70)' : 'Daily rate (optional)'} type="number" value={form.rate} onChange={set('rate')} placeholder="0.00" />}
               <div style={{ gridColumn: '1 / -1' }}>
                 <Inp label="Notes (optional)" value={form.notes} onChange={set('notes')} placeholder="e.g. Passed 6-month evaluation" />
               </div>
