@@ -373,16 +373,17 @@ export default function StaffProfilePage() {
 
   function startEmpEdit() {
     setEmpMsg(null)
-    setEmpForm({ role: staff.role || '', employment_type: staff.employment_type || 'Full-time', company: staff.company || '', min_shifts_per_week: staff.min_shifts_per_week ?? '', hours_assigned: staff.hours_assigned ?? '' })
+    setEmpForm({ role: staff.role || '', employment_type: staff.employment_type || 'Full-time', company: staff.company || '', start_date: staff.start_date || '', min_shifts_per_week: staff.min_shifts_per_week ?? '', hours_assigned: staff.hours_assigned ?? '' })
     setEmpEditing(true)
   }
   const ef = k => e => setEmpForm(p => ({ ...p, [k]: e.target.value }))
 
   async function saveEmployment() {
     if (!empForm.role) { setEmpMsg({ ok:false, text:'Role is required' }); return }
+    if (empForm.start_date && staff.separation_date && empForm.start_date > staff.separation_date) { setEmpMsg({ ok:false, text:'Starting date is after their last day' }); return }
     setEmpSaving(true)
     const supabase = createClient()
-    const payload = { role: empForm.role, employment_type: empForm.employment_type || 'Full-time', company: empForm.company || null, min_shifts_per_week: intOrNull(empForm.min_shifts_per_week) ?? 0, hours_assigned: intOrNull(empForm.hours_assigned) }
+    const payload = { role: empForm.role, employment_type: empForm.employment_type || 'Full-time', company: empForm.company || null, start_date: empForm.start_date || null, min_shifts_per_week: intOrNull(empForm.min_shifts_per_week) ?? 0, hours_assigned: intOrNull(empForm.hours_assigned) }
     const { error } = await supabase.from('staff').update(payload).eq('id', staff.id)
     setEmpSaving(false)
     if (error) { setEmpMsg({ ok:false, text: error.message }); return }
@@ -553,6 +554,7 @@ export default function StaffProfilePage() {
                     <EditSelect label="Role" value={empForm.role} onChange={ef('role')} options={ROLES} />
                     <EditSelect label="Employment type" value={empForm.employment_type} onChange={ef('employment_type')} options={EMPLOYMENT_TYPES} />
                     <EditSelect label="Company" value={empForm.company} onChange={ef('company')} options={COMPANIES} blank="—" />
+                    <EditField label="Starting date" type="date" value={empForm.start_date} onChange={ef('start_date')} />
                     <Field label="Status" value={staff.status} />
                     <EditField label="Min shifts / week" type="number" value={empForm.min_shifts_per_week} onChange={ef('min_shifts_per_week')} />
                     <EditField label="Hours assigned" type="number" value={empForm.hours_assigned} onChange={ef('hours_assigned')} />
@@ -563,6 +565,7 @@ export default function StaffProfilePage() {
                     <Field label="Role" value={staff.role} />
                     <Field label="Employment type" value={staff.employment_type} />
                     <Field label="Company" value={staff.company} />
+                    <Field label="Starting date" value={staff.start_date ? fmtDate(staff.start_date + 'T00:00:00') : '—'} />
                     <Field label="Status" value={staff.status} />
                     <Field label="Min shifts / week" value={staff.min_shifts_per_week} />
                     <Field label="Hours assigned" value={staff.hours_assigned} />
