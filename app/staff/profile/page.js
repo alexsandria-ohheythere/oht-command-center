@@ -57,6 +57,27 @@ function EditField({ label, value, onChange, type='text' }) {
   )
 }
 
+// Dropdown version of EditField (role, employment type, company).
+function EditSelect({ label, value, onChange, options, blank }) {
+  const opts = value && !options.includes(value) ? [value, ...options] : options
+  return (
+    <div style={{ marginBottom:12 }}>
+      <p style={{ fontSize:10, fontWeight:700, letterSpacing:1, textTransform:'uppercase', color:'var(--text-muted)', margin:'0 0 3px' }}>{label}</p>
+      <select value={value ?? ''} onChange={onChange}
+        style={{ width:'100%', boxSizing:'border-box', fontSize:13, padding:'6px 9px', border:'1px solid var(--border)', borderRadius:7, background:'var(--surface)', fontFamily:"'DM Sans',sans-serif", color:'var(--text-primary)', outline:'none' }}>
+        {blank !== undefined && <option value="">{blank}</option>}
+        {opts.map(o => <option key={o} value={o}>{o}</option>)}
+      </select>
+    </div>
+  )
+}
+
+// Same lists as the Staff Directory (app/staff/page.js)
+const ROLES = ['Managing Director','CEO','Cafe Supervisor','Cafe Operations Support','Senior Barista','Junior Barista - Milk Station','Junior Barista - Cashier','Executive Chef','Sous Chef','Kitchen Staff','R&D Specialist']
+const EMPLOYMENT_TYPES = ['Full-time','Part-time','Freelancer']
+const COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
+const intOrNull = v => (v === '' || v == null) ? null : (parseInt(v, 10) || 0)
+
 // Small Edit/Save/Cancel button cluster, used as a Section's `action`.
 function EditActions({ editing, saving, onStart, onSave, onCancel, label='Edit' }) {
   if (!editing) {
@@ -266,6 +287,16 @@ export default function StaffProfilePage() {
   const [govSaving, setGovSaving]   = useState(false)
   const [govMsg, setGovMsg]         = useState(null)
 
+  // Employment + Compensation (Overview tab) — inline edit
+  const [empEditing, setEmpEditing] = useState(false)
+  const [empForm, setEmpForm]       = useState({})
+  const [empSaving, setEmpSaving]   = useState(false)
+  const [empMsg, setEmpMsg]         = useState(null)
+  const [compEditing, setCompEditing] = useState(false)
+  const [compForm, setCompForm]       = useState({})
+  const [compSaving, setCompSaving]   = useState(false)
+  const [compMsg, setCompMsg]         = useState(null)
+
   // Personal tab (basic info / contact / address / family / emergency contact) — inline edit
   const [persEditing, setPersEditing] = useState(false)
   const [persForm, setPersForm]       = useState({})
@@ -338,6 +369,45 @@ export default function StaffProfilePage() {
     setStaff(prev => ({ ...prev, ...govForm }))
     setGovEditing(false)
     setGovMsg({ ok:true, text: '✓ Government IDs updated' })
+  }
+
+  function startEmpEdit() {
+    setEmpMsg(null)
+    setEmpForm({ role: staff.role || '', employment_type: staff.employment_type || 'Full-time', company: staff.company || '', min_shifts_per_week: staff.min_shifts_per_week ?? '', hours_assigned: staff.hours_assigned ?? '' })
+    setEmpEditing(true)
+  }
+  const ef = k => e => setEmpForm(p => ({ ...p, [k]: e.target.value }))
+
+  async function saveEmployment() {
+    if (!empForm.role) { setEmpMsg({ ok:false, text:'Role is required' }); return }
+    setEmpSaving(true)
+    const supabase = createClient()
+    const payload = { role: empForm.role, employment_type: empForm.employment_type || 'Full-time', company: empForm.company || null, min_shifts_per_week: intOrNull(empForm.min_shifts_per_week) ?? 0, hours_assigned: intOrNull(empForm.hours_assigned) }
+    const { error } = await supabase.from('staff').update(payload).eq('id', staff.id)
+    setEmpSaving(false)
+    if (error) { setEmpMsg({ ok:false, text: error.message }); return }
+    setStaff(prev => ({ ...prev, ...payload }))
+    setEmpEditing(false)
+    setEmpMsg({ ok:true, text: '✓ Employment updated' })
+  }
+
+  function startCompEdit() {
+    setCompMsg(null)
+    setCompForm({ monthly_pay: staff.monthly_pay ?? '' })
+    setCompEditing(true)
+  }
+
+  async function saveCompensation() {
+    setCompSaving(true)
+    const supabase = createClient()
+    // Blank = no personal salary; payroll then falls back to the Settings rate card for their role.
+    const payload = { monthly_pay: intOrNull(compForm.monthly_pay) || null }
+    const { error } = await supabase.from('staff').update(payload).eq('id', staff.id)
+    setCompSaving(false)
+    if (error) { setCompMsg({ ok:false, text: error.message }); return }
+    setStaff(prev => ({ ...prev, ...payload }))
+    setCompEditing(false)
+    setCompMsg({ ok:true, text: '✓ Compensation updated — applies to payroll from the next Save Payroll' })
   }
 
   function startPersonalEdit() {
@@ -434,6 +504,10 @@ export default function StaffProfilePage() {
                 : <span style={{ fontSize:11, padding:'3px 10px', borderRadius:8, background:'var(--surface)', color:'var(--text-muted)', border:'1px solid var(--border)' }}>💬 Not linked</span>
               }
             </div>
+            <button onClick={() => { setActiveTab('overview'); startEmpEdit(); startGovEdit() }}
+              style={{ marginTop:12, padding:'6px 12px', background:'transparent', color:'#4a90c4', border:'1px solid #4a90c444', borderRadius:7, fontSize:12, fontWeight:600, cursor:'pointer' }}>
+              ✎ Edit profile
+            </button>
             <div style={{ display:'flex', gap:16, marginTop:12, flexWrap:'wrap' }}>
               {staff.email && <span style={{ fontSize:12, color:'var(--text-muted)' }}>✉ {staff.email}</span>}
               {staff.phone && <span style={{ fontSize:12, color:'var(--text-muted)' }}>📱 {staff.phone}</span>}
@@ -471,16 +545,42 @@ export default function StaffProfilePage() {
               <MessengerSection staff={staff} onUnlink={refreshStaff} />
             )}
             <Grid>
-              <Section title="Employment">
-                <Field label="Role" value={staff.role} />
-                <Field label="Employment type" value={staff.employment_type} />
-                <Field label="Company" value={staff.company} />
-                <Field label="Status" value={staff.status} />
-                <Field label="Min shifts / week" value={staff.min_shifts_per_week} />
-                <Field label="Hours assigned" value={staff.hours_assigned} />
+              <Section title="Employment" action={
+                <EditActions editing={empEditing} saving={empSaving} onStart={startEmpEdit} onSave={saveEmployment} onCancel={()=>setEmpEditing(false)} />
+              }>
+                {empEditing ? (
+                  <>
+                    <EditSelect label="Role" value={empForm.role} onChange={ef('role')} options={ROLES} />
+                    <EditSelect label="Employment type" value={empForm.employment_type} onChange={ef('employment_type')} options={EMPLOYMENT_TYPES} />
+                    <EditSelect label="Company" value={empForm.company} onChange={ef('company')} options={COMPANIES} blank="—" />
+                    <Field label="Status" value={staff.status} />
+                    <EditField label="Min shifts / week" type="number" value={empForm.min_shifts_per_week} onChange={ef('min_shifts_per_week')} />
+                    <EditField label="Hours assigned" type="number" value={empForm.hours_assigned} onChange={ef('hours_assigned')} />
+                    <p style={{ fontSize:10, color:'var(--text-muted)', margin:'0' }}>Status changes (offboard / reinstate) are done from Staff Directory → Former Employees.</p>
+                  </>
+                ) : (
+                  <>
+                    <Field label="Role" value={staff.role} />
+                    <Field label="Employment type" value={staff.employment_type} />
+                    <Field label="Company" value={staff.company} />
+                    <Field label="Status" value={staff.status} />
+                    <Field label="Min shifts / week" value={staff.min_shifts_per_week} />
+                    <Field label="Hours assigned" value={staff.hours_assigned} />
+                  </>
+                )}
+                {empMsg && <p style={{ fontSize:11, color: empMsg.ok?'#4a7a1e':'#c0392b', margin:'8px 0 0' }}>{empMsg.text}</p>}
               </Section>
-              <Section title="Compensation">
-                {(staff.employment_type === 'Part-time' || staff.employment_type === 'Freelancer') ? (
+              <Section title="Compensation" action={
+                !isHR && staff.employment_type !== 'Part-time' && staff.employment_type !== 'Freelancer'
+                  ? <EditActions editing={compEditing} saving={compSaving} onStart={startCompEdit} onSave={saveCompensation} onCancel={()=>setCompEditing(false)} />
+                  : null
+              }>
+                {compEditing ? (
+                  <>
+                    <EditField label="Monthly pay (₱)" type="number" value={compForm.monthly_pay} onChange={e => setCompForm({ monthly_pay: e.target.value })} />
+                    <p style={{ fontSize:10, color:'var(--text-muted)', margin:'-6px 0 12px' }}>Leave blank to use the Settings rate card for {staff.role || 'their role'}.</p>
+                  </>
+                ) : (staff.employment_type === 'Part-time' || staff.employment_type === 'Freelancer') ? (
                   <Field label="Daily rate" value={fmtPeso(getDailyRate(staff.employment_type, staff.role, rateOverrides))} />
                 ) : (
                   <Field label="Monthly pay" value={
@@ -490,6 +590,10 @@ export default function StaffProfilePage() {
                   } />
                 )}
                 <Field label="Service charge eligible" value={staff.service_charge_eligible ? 'Yes' : 'No'} />
+                {(staff.employment_type === 'Part-time' || staff.employment_type === 'Freelancer') && !isHR && (
+                  <p style={{ fontSize:10, color:'var(--text-muted)', margin:'0' }}>Daily rates come from Settings → Payroll Rates.</p>
+                )}
+                {compMsg && <p style={{ fontSize:11, color: compMsg.ok?'#4a7a1e':'#c0392b', margin:'8px 0 0' }}>{compMsg.text}</p>}
               </Section>
             </Grid>
             <Grid>
