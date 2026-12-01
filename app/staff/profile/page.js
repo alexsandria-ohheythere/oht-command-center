@@ -11,6 +11,7 @@ import AuthShell from '../../../components/AuthShell'
 import { createClient } from '../../../lib/supabase'
 import { getDailyRate } from '../../../lib/payroll'
 import { generatePayslipPDF, buildPayslipRun } from '../../../lib/payslipPdf'
+import EmploymentHistory from '../../../components/EmploymentHistory'
 
 const ROLE_COLORS = {
   'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a90c4',
@@ -627,6 +628,7 @@ export default function StaffProfilePage() {
                 <Field label="Violation count" value={staff.violation_count} />
               </Section>
             </Grid>
+            <EmploymentHistory staff={staff} isHR={isHR} onStaffUpdated={patch => setStaff(prev => ({ ...prev, ...patch }))} />
           </div>
         )}
 
