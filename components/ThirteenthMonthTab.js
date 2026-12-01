@@ -31,7 +31,7 @@ const MONEY_FIELDS = [
 ]
 const CONTRACT_TYPES = ['Full-time', 'Part-time', 'Freelancer']
 const PAY_COMPANIES = ['OH HEY THERE Corp.', 'OHT Cafe', 'OHT Advertising Services']
-const ALL_ROLES = ['Cafe Supervisor', 'Cafe Operations Support', 'Senior Barista', 'Junior Barista - Milk Station', 'Junior Barista - Cashier', 'Executive Chef', 'Sous Chef', 'Kitchen Staff', 'R&D Specialist']
+const ALL_ROLES = ['Cafe Supervisor', 'Cafe Operations Support', 'Senior Barista', 'Junior Barista - Milk Station', 'Junior Barista - Cashier', 'Executive Chef', 'Sous Chef', 'Kitchen Staff', 'R&D Specialist', 'HR Assistant']
 // Contract salary is free text ("PHP 17,000", "₱850/day") — pull out the number
 const parseSalary = v => { const m = String(v || '').replace(/,/g, '').match(/\d+(\.\d+)?/); return m ? parseFloat(m[0]) : 0 }
 // Starting date (staff.start_date) — only pay on/after it counts toward 13th Month.
