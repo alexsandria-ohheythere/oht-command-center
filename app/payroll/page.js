@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import AuthShell from '../../components/AuthShell'
 import { createClient } from '../../lib/supabase'
-import { CUTOFF_PERIODS, getCurrentCutoff, parseTimesheetCSV, filterShiftsByPeriod, matchStaff, computeCutoffPayroll, getDailyRate, getBaseRate, applyAdjustmentsToShifts, applyScheduleToLateMinutes, buildCorrectedShift, isoToMMDDYYYY, findTimesheetKey, capShiftHours, round2, computeServiceChargeShares, isServiceChargeEligible, FULL_TIME_SHIFTS_PER_CUTOFF, getHoliday, getHolidayOvertimeMultiplier, setHolidayList, resolveUtakNames, assignUtakEntry, mergeParsedTimesheets } from '../../lib/payroll'
+import { CUTOFF_PERIODS, getCurrentCutoff, parseTimesheetCSV, filterShiftsByPeriod, matchStaff, computeCutoffPayroll, getDailyRate, getBaseRate, applyAdjustmentsToShifts, applyScheduleToLateMinutes, buildCorrectedShift, isoToMMDDYYYY, findTimesheetKey, capShiftHours, round2, computeServiceChargeShares, isServiceChargeEligible, FULL_TIME_SHIFTS_PER_CUTOFF, PRE_SCHEDULE_CUTOFF_END, getHoliday, getHolidayOvertimeMultiplier, setHolidayList, resolveUtakNames, assignUtakEntry, mergeParsedTimesheets } from '../../lib/payroll'
 import { fetchHolidays } from '../../lib/holidays'
 import { generatePayslipPDF, buildPayslipRun } from '../../lib/payslipPdf'
 import { notifyOne } from '../../lib/notify'
@@ -51,6 +51,7 @@ function SortTh({ label, colKey, sortKey, sortDir, onSort, style }) {
 export default function PayrollPage() {
   const supabase = createClient()
   const [allStaff, setStaff]                = useState([])   // everyone, incl. former employees
+  const [empHistory, setEmpHistory]         = useState([])   // staff_employment_history rows (see effectiveStaff)
   const [loading, setLoading]               = useState(true)
   const [saving, setSaving]                 = useState(false)
   const [timesheetData, setTimesheetData]   = useState(null)
@@ -375,7 +376,11 @@ export default function PayrollPage() {
 
   async function fetchStaff() {
     setLoading(true)
-    const { data } = await supabase.from('staff').select('*')
+    const [{ data }, { data: hist }] = await Promise.all([
+      supabase.from('staff').select('*'),
+      supabase.from('staff_employment_history').select('staff_id,role,employment_type,start_date,end_date,rate'),
+    ])
+    setEmpHistory(hist || [])
     setStaff(data || [])
     setLoading(false)
   }
@@ -433,10 +438,32 @@ export default function PayrollPage() {
 
   function requiredDaysFor(staffId) {
     // Distinct published scheduled dates for this staff within the selected cutoff window
-    return [...new Set(
+    const n = [...new Set(
       schedules.filter(s => s.staff_id === staffId && s.shift_date >= selectedCutoff.start && s.shift_date <= selectedCutoff.end)
         .map(s => s.shift_date)
     )].length
+    // Jan–Mar 2026 cutoffs predate the Scheduling module — no roster exists, use the standard cutoff
+    if (n === 0 && selectedCutoff.end <= PRE_SCHEDULE_CUTOFF_END) return FULL_TIME_SHIFTS_PER_CUTOFF
+    return n
+  }
+
+  // Employment History (staff_employment_history) decides what someone was paid AS for this
+  // cutoff — e.g. Full-time in January but Part-time now, or a Contract stint. The history row
+  // covering the cutoff overrides type / role / rate; with no row, the staff record is used.
+  function effectiveStaff(s) {
+    const rows = empHistory.filter(h => h.staff_id === s.id && h.start_date <= selectedCutoff.end && (!h.end_date || h.end_date >= selectedCutoff.start))
+    if (!rows.length) return s
+    const h = rows.sort((a, b) => b.start_date.localeCompare(a.start_date))[0]
+    const type = h.employment_type || s.employment_type
+    const rate = Number(h.rate) || 0
+    return {
+      ...s,
+      employment_type: type,
+      role: h.role || s.role,
+      monthly_pay: type === 'Full-time' ? (rate || (h.role === s.role && s.employment_type === 'Full-time' ? s.monthly_pay : 0)) : s.monthly_pay,
+      contract_hourly_rate: type === 'Contract' ? (rate || null) : null,
+      history_note: `${h.role || s.role} · ${type} (Employment History)`,
+    }
   }
 
   // EVERY approved clock-time correction that belongs to the cutoff being viewed and should
@@ -517,7 +544,8 @@ export default function PayrollPage() {
   }, [timesheetData, adjustmentRequests, otRequests, staff, selectedCutoff])
 
   function buildPayrollRows() {
-    return staff.map(s => {
+    return staff.map(s0 => {
+      const s = effectiveStaff(s0)
       const saved = savedRuns.find(r => r.staff_id === s.id)
       const reqDays = requiredDaysFor(s.id)
       if (timesheetData) {
@@ -1366,8 +1394,9 @@ export default function PayrollPage() {
       fullTimeNet:acc.fullTimeNet+(type==='Full-time' ? r.pay.netPay : 0),
       freelanceNet:acc.freelanceNet+(type==='Freelancer' ? r.pay.netPay : 0),
       partTimeNet:acc.partTimeNet+(type==='Part-time' ? r.pay.netPay : 0),
+      contractNet:acc.contractNet+(type==='Contract' ? r.pay.netPay : 0),
     }
-  },{gross:0,additionalPayment:0,deductions:0,net:0,lateDeduction:0,sss:0,philhealth:0,pagibig:0,tax:0,sssEmployer:0,philhealthEmployer:0,pagibigEmployer:0,fullTimeNet:0,freelanceNet:0,partTimeNet:0})
+  },{gross:0,additionalPayment:0,deductions:0,net:0,lateDeduction:0,sss:0,philhealth:0,pagibig:0,tax:0,sssEmployer:0,philhealthEmployer:0,pagibigEmployer:0,fullTimeNet:0,freelanceNet:0,partTimeNet:0,contractNet:0})
 
   const hasSavedData = savedRuns.length > 0
   const hasLiveData  = !!timesheetData
@@ -1501,6 +1530,7 @@ export default function PayrollPage() {
               ['Full-time Net Salary', totals.fullTimeNet, '#2d7a6a'],
               ['Part-time Salary', totals.partTimeNet, '#4a90c4'],
               ['Freelance Salary', totals.freelanceNet, '#b06af5'],
+              ...(totals.contractNet ? [['Contract (hourly) Salary', totals.contractNet, '#d4a843']] : []),
             ].map(([label,val,color])=>(
               <div key={label} style={{textAlign:'center',padding:10,background:'var(--surface)',borderRadius:10}}>
                 <div style={{fontFamily:"'DM Mono',monospace",fontSize:16,fontWeight:700,color}}>{peso(val)}</div>
