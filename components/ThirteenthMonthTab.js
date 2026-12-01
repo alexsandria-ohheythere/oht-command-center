@@ -316,7 +316,7 @@ export default function ThirteenthMonthTab({ supabase, staff, selectedCutoff, sa
                     return (
                       <tr key={m.staff_id}>
                         <td style={td}>
-                          <div style={{ fontWeight: 600 }}>{staffName(m.staff_id)}</div>
+                          <a href={`/staff/profile?id=${m.staff_id}`} target="_blank" rel="noopener noreferrer" title="Open profile (new tab)" style={{ fontWeight: 600, color: 'inherit', textDecoration: 'underline', textDecorationColor: 'var(--border)', textUnderlineOffset: 3 }}>{staffName(m.staff_id)} ↗</a>
                           <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{s?.role || '—'} · {s?.employment_type || 'Full-time'}</div>
                           {ten?.start
                             ? <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{ten.end ? `${fmtStart(ten.start)} – ${fmtStart(ten.end)}` : `Started ${fmtStart(ten.start)}`} · {monthsInYear(ten.start, ten.end, year)} mo. in {year}{m.skipped ? ` · ${m.skipped} slip(s) before start not counted` : ''}</div>
