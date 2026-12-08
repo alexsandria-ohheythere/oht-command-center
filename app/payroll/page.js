@@ -10,6 +10,7 @@ import { notifyOne } from '../../lib/notify'
 // Company the payment is made under — set per payslip (defaults to the staff member's company)
 const PAY_COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
 import ThirteenthMonthTab from '../../components/ThirteenthMonthTab'
+import PayrollExportModal from '../../components/PayrollExportModal'
 
 const peso = n => '₱' + (n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const ROLE_COLORS = {'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a90c4','Senior Barista':'#7ab648','Junior Barista - Milk Station':'#d4a843','Junior Barista - Cashier':'#e8845a','Executive Chef':'#c0392b','Sous Chef':'#2d7a6a','Kitchen Staff':'#5c3d1e'}
@@ -63,6 +64,7 @@ export default function PayrollPage() {
   const [adjustments, setAdjustments]       = useState({})
   const [expandedEmp, setExpandedEmp]       = useState(null)
   const [tab, setTab]                       = useState('summary')
+  const [exportOpen, setExportOpen]         = useState(false)
   const [savedRuns, setSavedRuns]           = useState([])
   const [selectedCutoff, setSelectedCutoff] = useState(getCurrentCutoff())
   // Staff shown on this cutoff's payroll:
@@ -1429,9 +1431,12 @@ export default function PayrollPage() {
           </label>
           {hasLiveData&&<button className="btn btn-primary" onClick={savePayroll} disabled={saving} style={{background:'var(--matcha)'}}>{saving?'💾 Saving…':'💾 Save Payroll'}</button>}
           {(hasLiveData||hasSavedData)&&<button className="btn btn-secondary" onClick={exportCSV}>↓ Export CSV</button>}
+          <button className="btn btn-secondary" onClick={()=>setExportOpen(true)}>📤 Export…</button>
           {hasSavedData&&!hasLiveData&&<button onClick={deleteCutoff} style={{background:'#fdeaea',color:'#c0392b',border:'1px solid #f5c6c644',borderRadius:8,padding:'7px 13px',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>🗑 Delete Cutoff</button>}
         </div>
       </div>
+
+      <PayrollExportModal open={exportOpen} onClose={()=>setExportOpen(false)} selectedCutoff={selectedCutoff} empHistory={empHistory} onToast={showToast} />
 
       <div className="page-content">
         {/* Cutoff selector */}
