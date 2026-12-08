@@ -21,6 +21,10 @@ import { buildPayslipRun, generatePayslipsBundlePDF } from '../lib/payslipPdf'
 
 const COMPANIES = ['OH HEY THERE Corp.', 'OHT Cafe', 'OHT Advertising Services']
 const NO_COMPANY = 'No company set'
+// Never exported: system/shared logins (same as the 13th Month tab) and the owners, whose ₱0
+// payslips are placeholders, not staff pay (Alex, 2026-12-08). Matched on first + last name.
+const EXCLUDED_FROM_EXPORT = new Set(['test account', 'hr team', 'agnes alexsandria lalog', 'christine joie magalit'])
+const isExcluded = st => EXCLUDED_FROM_EXPORT.has(`${st?.first_name || ''} ${st?.last_name || ''}`.trim().replace(/\s+/g, ' ').toLowerCase())
 const SORTED_CUTOFFS = [...CUTOFF_PERIODS].sort((a, b) => a.start.localeCompare(b.start))
 const peso = n => '₱' + (n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const num = v => parseFloat(v) || 0
@@ -200,7 +204,7 @@ export default function PayrollExportModal({ open, onClose, selectedCutoff, empH
     return () => { cancelled = true }
   }, [open, rangeCutoffs])
 
-  const allRows = useMemo(() => runs.map(r => toRow(r, empHistory)), [runs, empHistory])
+  const allRows = useMemo(() => runs.filter(r => !isExcluded(r.staff)).map(r => toRow(r, empHistory)), [runs, empHistory])
   const rows = useMemo(() => {
     const order = new Map(SORTED_CUTOFFS.map((c, i) => [c.id, i]))
     return allRows
@@ -333,6 +337,7 @@ export default function PayrollExportModal({ open, onClose, selectedCutoff, empH
             <button style={bigBtn(false, disabled)} disabled={disabled} onClick={downloadPdf}>{busy === 'pdf' ? `Building ${rows.length} pages…` : '🧾 All Payslips (PDF)'}</button>
           </div>
           <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 10, lineHeight: 1.5 }}>
+            Test Account, HR Team, Agnes Alexsandria and Christine Joie are left out.
             Excel has a Summary sheet (by cutoff and by company), plus a sheet per company with a TOTAL row.
             The PDF has one payslip per page, grouped by cutoff, then company, then name.
           </div>
