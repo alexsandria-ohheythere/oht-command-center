@@ -595,7 +595,8 @@ export default function PayrollPage() {
             holidayFix = { holidayPay:newHol, holidayUnworkedDays:newUnw, dGross, dAdd, dHol, delta: round2(dGross + dAdd + dHol) }
           }
         }
-        return { staff:s, ts:null, periodShifts:[], pay, hasTimesheet:false, saved, isLive:false, holidayFix }
+        let lateFix = null; const lArch = savedTimesheet?.employees || null; const lKey = lArch ? findTimesheetKey(lArch, s) : null; if (lKey) { const lShifts0 = applyScheduleToLateMinutes(filterShiftsByPeriod(lArch[lKey].shifts || [], selectedCutoff.start, selectedCutoff.end), s.id, schedules); const lCorr = cutoffCorrectionsFor(s.id); const lShifts = lCorr.length ? applyAdjustmentsToShifts(lShifts0, lCorr) : lShifts0; const lLive = computeCutoffPayroll(s, lShifts, rateOverrides, selectedCutoff, savedReq); if (!lLive.noSchedule && (lLive.totalLateMins || 0) !== (parseInt(saved.total_late_mins) || 0)) { lateFix = { totalLateMins: lLive.totalLateMins || 0, lateCount: lLive.lateCount || 0, bigLateCount: lLive.bigLateCount || 0, lateDeduction: round2(lLive.lateDeduction || 0), oldMins: parseInt(saved.total_late_mins) || 0, delta: round2((parseFloat(saved.late_deduction) || 0) - (lLive.lateDeduction || 0)) } } } // lateFix: saved late minutes differ from the archived timesheet + approved adjustments (see applyLateFixToSaved)
+        return { staff:s, ts:null, periodShifts:[], pay, hasTimesheet:false, saved, isLive:false, holidayFix, lateFix }
       } else {
         return { staff:s, ts:null, periodShifts:[], pay:computeCutoffPayroll(s,[],rateOverrides,selectedCutoff,reqDays), hasTimesheet:false, saved:null, isLive:false }
       }
@@ -814,6 +815,11 @@ export default function PayrollPage() {
     else showToast('🎌', `Holiday pay added to ${ok} payslip${ok===1?'':'s'}`)
   }
 
+  async function applyLateFixToSaved(fixRows) { /* Sets saved late minutes/deduction to what the archived timesheet + approved adjustments say; net pay moves by the difference */ if (!fixRows.length) return; const total = round2(fixRows.reduce((t, r) => t + r.lateFix.delta, 0)); const paidOnes = fixRows.filter(r => r.saved?.paid).map(r => r.staff.first_name); if (!confirm(`Fix late minutes on ${fixRows.length} saved payslip${fixRows.length===1?'':'s'} for ${selectedCutoff.label}?
+
+` + fixRows.map(r => `${r.staff.first_name}: ${r.lateFix.oldMins}m → ${r.lateFix.totalLateMins}m (net pay ${r.lateFix.delta >= 0 ? '+' : ''}${peso(r.lateFix.delta)})`).join(String.fromCharCode(10)) + (paidOnes.length ? `
+
+Heads up: already marked PAID — ${paidOnes.join(', ')}. The difference still needs to be settled.` : ''))) return; let ok = 0, failed = []; for (const r of fixRows) { const sv = r.saved, f = r.lateFix; const { error } = await supabase.from('payroll_runs').update({ total_late_mins: f.totalLateMins, late_count: f.lateCount, big_late_count: f.bigLateCount, late_deduction: f.lateDeduction, total_deductions: round2((parseFloat(sv.total_deductions) || 0) - (parseFloat(sv.late_deduction) || 0) + f.lateDeduction), net_pay: Math.max(0, round2((parseFloat(sv.net_pay) || 0) + f.delta)), updated_at: new Date().toISOString() }).eq('id', sv.id); if (error) failed.push(`${r.staff.first_name}: ${error.message}`); else ok++ } await fetchSavedRuns(); if (failed.length) showToast('⚠️', `Late minutes fixed on ${ok}, failed for ${failed.length} — ${failed[0]}`); else showToast('⏱️', `Late minutes fixed on ${ok} payslip${ok===1?'':'s'}`) }
   async function togglePaid(run, nextPaid) {
     const { error } = await supabase.from('payroll_runs')
       .update({ paid: nextPaid, paid_at: nextPaid ? new Date().toISOString() : null })
@@ -1053,7 +1059,7 @@ export default function PayrollPage() {
     const note = reviewNotes[adj.id] || ''
     const cutoff = CUTOFF_PERIODS.find(p => p.id === adj.cutoff_id)
     try {
-      const preview = previews[adj.id] || await computeAdjustmentPreview(adj)
+      const preview = await computeAdjustmentPreview(adj) // always fresh — a preview opened earlier holds the saved payslip as it was then, so approving two adjustments on the same payslip one after another made the second overwrite the first one's late fix
 
       if (preview.type === 'timesheet_correction') {
         // Before payroll approval — mark approved; the correction merges in automatically
@@ -1215,7 +1221,7 @@ export default function PayrollPage() {
     const note = otReviewNotes[req.id] || ''
     const cutoff = CUTOFF_PERIODS.find(p => p.id === req.cutoff_id)
     try {
-      const preview = otPreviews[req.id] || await computeOvertimeAmount(req)
+      const preview = await computeOvertimeAmount(req) // always fresh, same reason as approveAdjustment (amount typed by admin still comes from otAmounts)
       const finalAmount = round2(parseFloat(otAmounts[req.id] ?? preview.amount) || 0)
 
       if (preview.existingRun) {
@@ -1783,7 +1789,7 @@ export default function PayrollPage() {
                   </div>
                 )
               })()}
-              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(300px,1fr))',gap:14}}>
+              {(() => { const lateRows = payrollRows.filter(r => r.lateFix); if (!lateRows.length) return null; const lt = round2(lateRows.reduce((t, r) => t + r.lateFix.delta, 0)); return (<div style={{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',background:'#fff8e6',border:'1px solid #e8c96a',borderRadius:11,padding:'10px 14px',marginBottom:12,fontSize:12,color:'#7a5a00'}}><span style={{flex:1,minWidth:220}}>⏱️ <b>Late minutes don't match the timesheet on {lateRows.length} saved payslip{lateRows.length===1?'':'s'}</b> ({lateRows.map(r => `${r.staff.first_name} ${r.lateFix.oldMins}m → ${r.lateFix.totalLateMins}m`).join(', ')}) — net pay {lt >= 0 ? '+' : ''}{peso(lt)} total.<span style={{display:'block',fontSize:10,opacity:0.85}}>Compared against the uploaded timesheet with approved adjustments applied. Fixing updates the payslip, PDF and Staff Portal.</span></span><button onClick={()=>applyLateFixToSaved(lateRows)} style={{background:'var(--matcha-dark)',color:'white',border:'none',borderRadius:8,padding:'7px 14px',fontSize:11,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap'}}>Fix late minutes</button></div>) })()}<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(300px,1fr))',gap:14}}>
                 {payrollRows.filter(r=>{
                   const scheduledCount = schedules.filter(s=>s.staff_id===r.staff.id).length
                   return r.pay.daysWorked>0 || scheduledCount>0
