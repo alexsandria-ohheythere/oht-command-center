@@ -292,7 +292,7 @@ export default function PayrollPage() {
       supabase.from('sales').select('service_charge').gte('sale_date', scMonth+'-01').lte('sale_date', monthEndISO(scMonth)),
       // Published schedule rows across the WHOLE month (both cutoffs), for the absence check below —
       // `schedules` state elsewhere on this page is scoped to `selectedCutoff` only.
-      supabase.from('schedules').select('staff_id,shift_date').eq('published', true).gte('shift_date', monthStart).lte('shift_date', monthEnd),
+      supabase.from('schedules').select('staff_id,shift_date,shift_type').eq('published', true).gte('shift_date', monthStart).lte('shift_date', monthEnd),
       // Archived timesheets for each of the month's cutoffs (same shape as `savedTimesheet.employees`),
       // so we can tell which scheduled dates were actually worked without re-uploading anything.
       supabase.from('timesheet_uploads').select('cutoff_id,employees').in('cutoff_id', ids),
@@ -323,6 +323,7 @@ export default function PayrollPage() {
   // notice at all. Either way, whoever approves the leave/day-off record is the one judging notice
   // and exceptions (with documentation if they ask for it) — this check only sees the outcome
   // (approved or not), never the timing, so an after-the-fact approval clears it here too.
+  function scCorrect(blob, key, staffId) { /* Service Charge: one staff member's shifts for one cutoff of the month — archived timesheet, late minutes re-checked against the published schedule, then EVERY approved timesheet adjustment applied (corrections and refunds alike, applied to a saved payslip or not), same steps as Save Payroll */ const c = CUTOFF_PERIODS.find(p => String(p.id) === String(blob.cutoff_id)); const all = blob.employees[key].shifts || []; const raw = c ? filterShiftsByPeriod(all, c.start, c.end) : all; const sched = applyScheduleToLateMinutes(raw, staffId, scSchedules); const corr = adjustmentRequests.filter(a => a.staff_id === staffId && String(a.cutoff_id) === String(blob.cutoff_id) && a.status === 'approved' && a.claimed_time_in && a.claimed_time_out); return corr.length ? applyAdjustmentsToShifts(sched, corr) : sched }
   function computeMonthNoShowCount(staffId, staffInfo) {
     const scheduledDates = [...new Set(scSchedules.filter(s => s.staff_id === staffId).map(s => s.shift_date))]
     if (!scheduledDates.length) return 0
@@ -330,7 +331,7 @@ export default function PayrollPage() {
     scTimesheetBlobs.forEach(blob => {
       const key = staffInfo ? findTimesheetKey(blob.employees, staffInfo) : null
       if (!key) return
-      ;(blob.employees[key].shifts || []).forEach(sh => {
+      ;scCorrect(blob, key, staffId).forEach(sh => {
         const iso = mmddyyyyToISO(sh.date)
         if (iso) workedISO.add(iso)
       })
@@ -1287,9 +1288,10 @@ export default function PayrollPage() {
       if (SC_EXCLUDED_ROLES.includes(r.staff?.role)) return
       const id = r.staff_id
       if (!byStaff[id]) byStaff[id] = { staff: r.staff, totalHours: 0, totalLateCount: 0, totalBigLateCount: 0, violationCount: r.staff?.violation_count || 0 }
-      byStaff[id].totalHours += parseFloat(r.paid_hours) || 0
-      byStaff[id].totalLateCount += parseInt(r.late_count) || 0
-      byStaff[id].totalBigLateCount += parseInt(r.big_late_count) || 0
+      const scBlob = scTimesheetBlobs.find(b => String(b.cutoff_id) === String(r.cutoff_id)); const scKey = (scBlob && r.staff) ? findTimesheetKey(scBlob.employees, r.staff) : null; const scShifts = scKey ? scCorrect(scBlob, scKey, id) : null // approved timesheet adjustments included; falls back to the saved payslip when there's no archived timesheet
+      byStaff[id].totalHours += scShifts ? round2(scShifts.reduce((sum, x) => sum + (x.paidHours || 0), 0)) : (parseFloat(r.paid_hours) || 0)
+      byStaff[id].totalLateCount += scShifts ? scShifts.filter(x => (x.lateMinutes || 0) > 0).length : (parseInt(r.late_count) || 0)
+      byStaff[id].totalBigLateCount += scShifts ? scShifts.filter(x => (x.lateMinutes || 0) >= 60).length : (parseInt(r.big_late_count) || 0)
     })
     const eligibleHours = {}
     Object.keys(byStaff).forEach(id => {
@@ -1303,7 +1305,7 @@ export default function PayrollPage() {
     })
     const { ratePerHour, shares } = computeServiceChargeShares(serviceChargePool, eligibleHours)
     return { ratePerHour, shares, byStaff }
-  }, [serviceChargePool, scRuns, scSchedules, scTimesheetBlobs, approvedLeaves, dayOffs, scOverrides])
+  }, [serviceChargePool, scRuns, scSchedules, scTimesheetBlobs, approvedLeaves, dayOffs, scOverrides, adjustmentRequests])
 
   async function saveServiceCharge() {
     if (!scRuns.length) { showToast('⚠️','Save Payroll for at least one cutoff in this month first — Service Charge needs paid hours on record.'); return }
