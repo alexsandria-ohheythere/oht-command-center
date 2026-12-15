@@ -727,7 +727,7 @@ export default function PayrollPage() {
     showToast('🎁', `13th Month Pay updated to ${peso(newVal)}`)
   }
 
-  async function deleteRun(runId, name) {
+  async function saveIncentives(savedRun, rawValue) { /* Incentives stay editable after Save Payroll (computed manually); net_pay shifts by the difference */ if (!savedRun) return; const oldVal = parseFloat(savedRun.incentives) || 0; const newVal = round2(parseFloat(rawValue) || 0); if (newVal === oldVal) return; const newNetPay = round2(Math.max(0, (parseFloat(savedRun.net_pay) || 0) - oldVal + newVal)); const { error } = await supabase.from('payroll_runs').update({ incentives: newVal, net_pay: newNetPay, updated_at: new Date().toISOString() }).eq('id', savedRun.id); if (error) { showToast('❌', error.message); return } setSavedRuns(prev => prev.map(x => x.id === savedRun.id ? { ...x, incentives: newVal, net_pay: newNetPay } : x)); setAdjustments(prev => { const cur = { ...(prev[savedRun.staff_id] || {}) }; delete cur.incentives; return { ...prev, [savedRun.staff_id]: cur } }); showToast('⭐', `Incentives updated to ${peso(newVal)}`) }  async function deleteRun(runId, name) {
     if (!confirm(`Delete payroll record for ${name}?`)) return
     await supabase.from('payroll_runs').delete().eq('id', runId)
     setSavedRuns(prev => prev.filter(r => r.id !== runId))
@@ -1795,7 +1795,7 @@ export default function PayrollPage() {
                   const overtime   = isLocked ? (parseFloat(r.saved.overtime)||0)   : (parseFloat(adj.overtime)||0)
                   const undertime  = isLocked ? (parseFloat(r.saved.undertime)||0)  : (parseFloat(adj.undertime)||0)
                   const serviceCharge = isLocked ? (parseFloat(r.saved.service_charge)||0) : 0
-                  const thirteenthMonth = isLocked ? (parseFloat(r.saved.thirteenth_month)||0) : (parseFloat(adj.thirteenth_month)||0)
+                  const thirteenthMonth = isLocked ? (parseFloat(r.saved.thirteenth_month)||0) : (parseFloat(adj.thirteenth_month)||0); const show13th = (selectedCutoff?.start || '') < '2026-12-15' || thirteenthMonth > 0 // 13th Month row hidden from the Dec 15, 2026 cutoff onwards unless an amount is on the payslip
                   const isFT = (r.staff.employment_type||'Full-time')==='Full-time'
                   const additionalPayment = r.pay.additionalPayment || 0
                   const holidayPay = r.pay.holidayPay || 0
@@ -1894,11 +1894,11 @@ export default function PayrollPage() {
                           <div key={field} style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:10,padding:'2px 0',color:'var(--text-muted)'}}>
                             <span>{label}</span>
                             {isLocked
-                              ? <span style={{fontFamily:"'DM Mono',monospace",color:'var(--matcha-dark)'}}>{peso(val)}</span>
+                              ? (field==='incentives' ? <input type="number" key={`inc-${r.saved.id}-${r.saved.incentives||0}`} defaultValue={(parseFloat(r.saved.incentives)||0) || ''} placeholder="0" onBlur={e=>saveIncentives(r.saved, e.target.value)} onKeyDown={e=>{ if (e.key==='Enter') e.currentTarget.blur() }} title="Type an amount and press Enter (or click away) to save" style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none',color:'var(--matcha-dark)'}}/> : <span style={{fontFamily:"'DM Mono',monospace",color:'var(--matcha-dark)'}}>{peso(val)}</span>)
                               : <input type="number" value={adj[field]??''} placeholder="0" onChange={e=>setAdj(field,e.target.value)} style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none'}}/>}
                           </div>
                         ))}
-                        {/* 13th Month Pay — manual amount (any portion). Editable before AND after Save Payroll. */}
+                        {show13th && <>{/* 13th Month Pay — manual amount (any portion). Editable before AND after Save Payroll. */}
                         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:10,padding:'2px 0',color:'var(--text-muted)'}}>
                           <span>🎁 13th Month Pay</span>
                           {isLocked
@@ -1909,7 +1909,7 @@ export default function PayrollPage() {
                                 style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none',color:'var(--matcha-dark)'}}/>
                             : <input type="number" value={adj.thirteenth_month??''} placeholder="0" onChange={e=>setAdj('thirteenth_month',e.target.value)} style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none'}}/>}
                         </div>
-                        {/* Service Charge — auto-computed on the Service Charge tab, not manually editable here */}
+                        </>}{/* Service Charge — auto-computed on the Service Charge tab, not manually editable here */}
                         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:10,padding:'2px 0',color:'var(--text-muted)'}}>
                           <span>Service Charge</span>
                           <span style={{fontFamily:"'DM Mono',monospace",color:'var(--matcha-dark)'}}>{peso(serviceCharge)}</span>
@@ -1944,7 +1944,7 @@ export default function PayrollPage() {
                       </div>
                       <button onClick={()=>downloadPayslip(r)} style={{marginTop:10,width:'100%',background:'var(--matcha)',color:'white',border:'none',borderRadius:8,padding:'8px',fontSize:11,fontWeight:700,cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>↓ Download PDF</button>
                       {!isLocked && <div style={{fontSize:8,color:'var(--text-muted)',textAlign:'center',marginTop:4}}>Incentives/Refund/Undertime editable until you Save Payroll</div>}
-                      {isLocked && <div style={{fontSize:8,color:'var(--text-muted)',textAlign:'center',marginTop:4}}>13th Month Pay: type an amount, press Enter to save</div>}
+                      {isLocked && show13th && <div style={{fontSize:8,color:'var(--text-muted)',textAlign:'center',marginTop:4}}>13th Month Pay: type an amount, press Enter to save</div>}
                     </div>
                   </div>
                   )
