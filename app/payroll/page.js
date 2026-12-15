@@ -1352,7 +1352,7 @@ Heads up: already marked PAID — ${paidOnes.join(', ')}. The difference still n
       upsertData.push({
         cutoff_id: scTargetCutoffId, cutoff_label: targetCutoff?.label, cutoff_start: targetCutoff?.start, cutoff_end: targetCutoff?.end,
         staff_id: staffId,
-        service_charge: newServiceCharge,
+        service_charge: newServiceCharge, service_charge_eligible: !!serviceChargeRows.byStaff[staffId]?.eligible, // the payslip carrying this month's Service Charge shows the month's real result (lates, absences, overrides)
         net_pay: newNetPay,
       })
     })
