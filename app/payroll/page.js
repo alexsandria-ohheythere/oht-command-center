@@ -18,7 +18,7 @@ const ROLE_COLORS = {'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a9
 // Cafe Supervisor (also OHT's HR point person) is excluded the same way — not part of the front-line pool being split.
 const SC_EXCLUDED_ROLES = ['CEO','Managing Director','Cafe Supervisor']
 const ISSUE_LABELS = { no_time_in:'No time-in recorded', no_time_out:'No time-out recorded', wrong_time:'Wrong time recorded', missed_entirely:'Entire shift missing', payroll_correction:'Payroll correction (admin-initiated)' }
-const SHIFT_LABELS = { am:'AM', ops:'OPS', mid:'MID', pm:'PM' }
+const SHIFT_LABELS = { am:'AM', ops:'OPS', mid:'MID', pm:'PM', excused:'Late excused' }
 const getRoleColor = r => ROLE_COLORS[r] || '#7a6a50'
 const initials = (f,l) => ((f||'')[0]||'').toUpperCase()+((l||'')[0]||'').toUpperCase()
 
@@ -231,10 +231,12 @@ export default function PayrollPage() {
     showToast('🗑️', 'Overtime request cancelled')
   }
 
-  async function fetchAttendanceRefs() {
+  const attCutoffRef = useRef(null) // cutoff whose schedules were asked for last; an older, slower answer is ignored
+  async function fetchAttendanceRefs() { const reqCutoffId = selectedCutoff.id; attCutoffRef.current = reqCutoffId
     const start = selectedCutoff.start, end = selectedCutoff.end
     // Published schedule rows that fall within the cutoff window
     const { data: sch } = await supabase.from('schedules').select('staff_id,shift_date,shift_type,published').eq('published', true).gte('shift_date', start).lte('shift_date', end)
+    if (attCutoffRef.current !== reqCutoffId) return // cutoff changed while loading (e.g. switched right after the page opened) — keep the newer cutoff's schedules
     setSchedules(sch || [])
     const { data: lv } = await supabase.from('leave_requests').select('staff_id,date_from,date_to,leave_type').eq('status', 'approved')
     setApprovedLeaves(lv || [])
@@ -595,7 +597,7 @@ export default function PayrollPage() {
             holidayFix = { holidayPay:newHol, holidayUnworkedDays:newUnw, dGross, dAdd, dHol, delta: round2(dGross + dAdd + dHol) }
           }
         }
-        let lateFix = null; const lArch = savedTimesheet?.employees || null; const lKey = lArch ? findTimesheetKey(lArch, s) : null; if (lKey) { const lShifts0 = applyScheduleToLateMinutes(filterShiftsByPeriod(lArch[lKey].shifts || [], selectedCutoff.start, selectedCutoff.end), s.id, schedules); const lCorr = cutoffCorrectionsFor(s.id); const lShifts = lCorr.length ? applyAdjustmentsToShifts(lShifts0, lCorr) : lShifts0; const lLive = computeCutoffPayroll(s, lShifts, rateOverrides, selectedCutoff, savedReq); if (!lLive.noSchedule && (lLive.totalLateMins || 0) !== (parseInt(saved.total_late_mins) || 0)) { lateFix = { totalLateMins: lLive.totalLateMins || 0, lateCount: lLive.lateCount || 0, bigLateCount: lLive.bigLateCount || 0, lateDeduction: round2(lLive.lateDeduction || 0), oldMins: parseInt(saved.total_late_mins) || 0, delta: round2((parseFloat(saved.late_deduction) || 0) - (lLive.lateDeduction || 0)) } } } // lateFix: saved late minutes differ from the archived timesheet + approved adjustments (see applyLateFixToSaved)
+        let lateFix = null; const lArch = savedTimesheet?.employees || null; const lKey = lArch ? findTimesheetKey(lArch, s) : null; if (lKey && schedules.every(x => x.shift_date >= selectedCutoff.start && x.shift_date <= selectedCutoff.end)) { const lShifts0 = applyScheduleToLateMinutes(filterShiftsByPeriod(lArch[lKey].shifts || [], selectedCutoff.start, selectedCutoff.end), s.id, schedules); const lCorr = cutoffCorrectionsFor(s.id); const lShifts = lCorr.length ? applyAdjustmentsToShifts(lShifts0, lCorr) : lShifts0; const lLive = computeCutoffPayroll(s, lShifts, rateOverrides, selectedCutoff, savedReq); if (!lLive.noSchedule && (lLive.totalLateMins || 0) !== (parseInt(saved.total_late_mins) || 0)) { lateFix = { totalLateMins: lLive.totalLateMins || 0, lateCount: lLive.lateCount || 0, bigLateCount: lLive.bigLateCount || 0, lateDeduction: round2(lLive.lateDeduction || 0), oldMins: parseInt(saved.total_late_mins) || 0, delta: round2((parseFloat(saved.late_deduction) || 0) - (lLive.lateDeduction || 0)) } } } // lateFix: saved late minutes differ from the archived timesheet + approved adjustments (see applyLateFixToSaved)
         return { staff:s, ts:null, periodShifts:[], pay, hasTimesheet:false, saved, isLive:false, holidayFix, lateFix }
       } else {
         return { staff:s, ts:null, periodShifts:[], pay:computeCutoffPayroll(s,[],rateOverrides,selectedCutoff,reqDays), hasTimesheet:false, saved:null, isLive:false }
