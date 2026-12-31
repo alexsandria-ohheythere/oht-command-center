@@ -13,6 +13,7 @@ import { getDailyRate } from '../../../lib/payroll'
 import { generatePayslipPDF, buildPayslipRun } from '../../../lib/payslipPdf'
 import EmploymentHistory from '../../../components/EmploymentHistory'
 import AttendanceSummary from '../../../components/AttendanceSummary'
+import LeaveHistory from '../../../components/LeaveHistory'
 
 const ROLE_COLORS = {
   'Cafe Supervisor':'#b06af5','Cafe Operations Support':'#4a90c4',
@@ -624,6 +625,7 @@ export default function StaffProfilePage() {
               </Section>
               <AttendanceSummary staff={staff} payroll={payroll} />
             </Grid>
+            <LeaveHistory staff={staff} />
             <EmploymentHistory staff={staff} isHR={isHR} onStaffUpdated={patch => setStaff(prev => ({ ...prev, ...patch }))} />
           </div>
         )}
