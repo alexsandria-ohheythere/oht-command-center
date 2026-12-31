@@ -4,6 +4,8 @@ import { useState, useEffect } from 'react'
 import AuthShell from '../../components/AuthShell'
 import { createClient } from '../../lib/supabase'
 import { notifyOne } from '../../lib/notify'
+import { LEAVE_ENTITLEMENT } from '../../lib/payroll'
+import { PAID_LEAVE_TYPES, leaveCreditsUsed } from '../../lib/leavePay'
 
 const fmtDate = d => d ? new Date(d+'T00:00:00').toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'}) : '—'
 const fmtDT   = d => d ? new Date(d).toLocaleString('en-PH',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '—'
@@ -13,6 +15,7 @@ const LEAVE_TYPES = [
   { id:'unavailable',     label:'Unavailable',             icon:'🚫', color:'#7a6a50', bg:'#f0ede8', portal:true },
   { id:'vacation_paid',   label:'Vacation Leave (Paid)',   icon:'🌴', color:'#4a7a1e', bg:'#eef7e4', portal:true },
   { id:'vacation_unpaid', label:'Vacation Leave (Unpaid)', icon:'🌴', color:'#2d5a8a', bg:'#e8f0fb', portal:true },
+  { id:'emergency_paid',  label:'Emergency Leave (Paid)',  icon:'🚨', color:'#c0392b', bg:'#fdeaea', portal:true },
   { id:'sick_paid',       label:'Sick Leave (Paid)',       icon:'🤒', color:'#a06000', bg:'#fef3e2', portal:true },
   { id:'sick_unpaid',     label:'Sick Leave (Unpaid)',     icon:'🤒', color:'#8e44ad', bg:'#f5eeff', portal:true },
   // Older types, kept so past requests still show properly
@@ -56,7 +59,7 @@ export default function LeavePage() {
     setLoading(true)
     const [{ data:r },{ data:s }] = await Promise.all([
       supabase.from('leave_requests').select('*, staff(first_name,last_name,role,nickname,status)').order('created_at',{ascending:false}),
-      supabase.from('staff').select('id,first_name,last_name,role,status').order('last_name'),
+      supabase.from('staff').select('id,first_name,last_name,role,status,employment_type').order('last_name'),
     ])
     setRequests(r||[]); setStaff(s||[])
     setLoading(false)
@@ -175,6 +178,20 @@ export default function LeavePage() {
   const totals = { pending:requests.filter(r=>r.status==='pending').length, approved:requests.filter(r=>r.status==='approved').length, rejected:requests.filter(r=>r.status==='rejected').length }
   const counts = { pending:inScope.filter(r=>r.status==='pending').length, approved:inScope.filter(r=>r.status==='approved').length, rejected:inScope.filter(r=>r.status==='rejected').length }
 
+  // Paid leave credits used so far (approved VL + EL share 5, SL has 5). Full-time only.
+  const approvedAll = requests.filter(r => r.status==='approved')
+  const isFullTime = id => (staff.find(s=>s.id===id)?.employment_type||'Full-time')==='Full-time'
+  function creditNote(r) {
+    const t = PAID_LEAVE_TYPES[r.leave_type]
+    if (!t || r.status!=='pending') return null
+    if (!isFullTime(r.staff_id)) return 'Not full-time: this leave will not be paid'
+    const y = (r.date_from||'').slice(0,4)
+    const used = leaveCreditsUsed(r.staff_id, approvedAll, y)[t.credit]
+    const left = LEAVE_ENTITLEMENT[t.credit]-used
+    const asked = datesIn(r.date_from, r.date_to).length
+    return `${t.credit==='sick'?'SL':'VL/EL'} credits in ${y}: ${left} of ${LEAVE_ENTITLEMENT[t.credit]} left${asked>left?` · this request is ${asked} day${asked===1?'':'s'}, so ${asked-Math.max(0,left)} would be unpaid`:''}`
+  }
+
   function renderRequest(r, hideName=false) {
     const lt = leaveTypeOf(r.leave_type)
     const s  = r.staff
@@ -202,6 +219,7 @@ export default function LeavePage() {
               </span>
             </div>
             <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:4}}>📅 {dateRange}</div>
+            {creditNote(r) && <div style={{fontSize:11,fontWeight:600,color:'#a06000',marginBottom:4}}>{creditNote(r)}</div>}
             {r.reason && <div style={{fontSize:12,color:'var(--text-primary)',fontStyle:'italic'}}>"{r.reason}"</div>}
             {r.approved_by && <div style={{fontSize:10,color:'var(--text-muted)',marginTop:4}}>
               {r.status==='approved'?'✅':'❌'} {r.status} by {r.approved_by==='alex'?'Alex':'CJ'} · {fmtDT(r.approved_at)}
@@ -310,6 +328,7 @@ export default function LeavePage() {
                         <span key={label} style={{fontSize:10,fontWeight:700,padding:'2px 8px',borderRadius:6,background:bg,color}}>{n} {label}</span>
                       ))}
                       <span style={{fontSize:10,color:'var(--text-muted)'}}>{g.days} approved day{g.days===1?'':'s'} in {year}</span>
+                      {s && isFullTime(g.id) && (()=>{ const u=leaveCreditsUsed(g.id, approvedAll, year); return <span style={{fontSize:10,fontWeight:700,color:'#4a7a1e'}}>VL/EL {u.vacation}/{LEAVE_ENTITLEMENT.vacation} · SL {u.sick}/{LEAVE_ENTITLEMENT.sick} used</span> })()}
                       {empFilter==='all' && <span style={{fontSize:11,color:'var(--text-muted)',marginLeft:4}}>{open?'▲':'▼'}</span>}
                     </div>
                   </button>
