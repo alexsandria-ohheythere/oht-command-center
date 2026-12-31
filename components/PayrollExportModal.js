@@ -61,10 +61,10 @@ function toRow(run, empHistory) {
   const cutoff = CUTOFF_PERIODS.find(c => c.id === run.cutoff_id) || { id: run.cutoff_id, label: run.cutoff_label || String(run.cutoff_id), start: run.cutoff_start || '', end: run.cutoff_end || '' }
   const staff = staffForCutoff(run.staff || {}, cutoff, empHistory)
   const company = run.company || staff.company || NO_COMPANY
-  const basic = num(run.gross), additional = num(run.additional_payment), holiday = num(run.holiday_pay)
+  const basic = num(run.gross), additional = num(run.additional_payment), holiday = num(run.holiday_pay), leave = num(run.leave_pay)
   const allowance = num(run.allowance), incentives = num(run.incentives), overtime = num(run.overtime)
   const refund = num(run.refund), thirteenth = num(run.thirteenth_month), serviceCharge = num(run.service_charge)
-  const grossPay = r2(basic + additional + holiday + allowance + incentives + overtime + refund + thirteenth + serviceCharge)
+  const grossPay = r2(basic + additional + holiday + leave + allowance + incentives + overtime + refund + thirteenth + serviceCharge)
   const sss = num(run.sss), philhealth = num(run.philhealth), pagibig = num(run.pagibig), tax = num(run.tax)
   const late = num(run.late_deduction), undertime = num(run.undertime)
   const govDeductions = r2(sss + philhealth + pagibig + tax)
@@ -74,7 +74,7 @@ function toRow(run, empHistory) {
     lastName: staff.last_name || '', firstName: staff.first_name || '',
     role: staff.role || '', type: staff.employment_type || 'Full-time',
     days: run.days_worked || 0, hours: num(run.paid_hours), lateMins: run.total_late_mins || 0,
-    basic, additional, holiday, allowance, incentives, overtime, refund, thirteenth, serviceCharge, grossPay,
+    basic, additional, holiday, leave, allowance, incentives, overtime, refund, thirteenth, serviceCharge, grossPay,
     sss, philhealth, pagibig, tax, late, undertime, govDeductions, totalDeductions,
     netPay: run.net_pay != null ? num(run.net_pay) : r2(grossPay - totalDeductions),
     paid: !!run.paid,
@@ -87,7 +87,7 @@ const COLUMNS = [
   ['Last Name', 'lastName', 16, 'text'], ['First Name', 'firstName', 16, 'text'], ['Role', 'role', 24, 'text'],
   ['Type', 'type', 11, 'text'], ['Company', 'company', 24, 'text'],
   ['Days Worked', 'days', 8, 'num'], ['Paid Hours', 'hours', 8, 'num'], ['Late (mins)', 'lateMins', 8, 'num'],
-  ['Basic', 'basic', 13, 'money'], ['Additional Payment (Extra Shifts)', 'additional', 13, 'money'], ['Holiday Pay', 'holiday', 12, 'money'],
+  ['Basic', 'basic', 13, 'money'], ['Additional Payment (Extra Shifts)', 'additional', 13, 'money'], ['Holiday Pay', 'holiday', 12, 'money'], ['Paid Leave', 'leave', 12, 'money'],
   ['Allowance', 'allowance', 12, 'money'], ['Incentives', 'incentives', 12, 'money'], ['Overtime', 'overtime', 12, 'money'],
   ['Refund', 'refund', 12, 'money'], ['13th Month', 'thirteenth', 12, 'money'], ['Service Charge', 'serviceCharge', 12, 'money'],
   ['Gross Pay', 'grossPay', 14, 'money'],
