@@ -11,6 +11,7 @@ const LEAVE_TYPES = {
   unavailable:     { label: 'Unavailable',             icon: '🚫', group: 'Unavailable' },
   vacation_paid:   { label: 'Vacation Leave (Paid)',   icon: '🌴', group: 'Vacation' },
   vacation_unpaid: { label: 'Vacation Leave (Unpaid)', icon: '🌴', group: 'Vacation' },
+  emergency_paid:  { label: 'Emergency Leave (Paid)',  icon: '🚨', group: 'Vacation' },
   sick_paid:       { label: 'Sick Leave (Paid)',       icon: '🤒', group: 'Sick' },
   sick_unpaid:     { label: 'Sick Leave (Unpaid)',     icon: '🤒', group: 'Sick' },
   sick:            { label: 'Sick Leave',              icon: '🤒', group: 'Sick' },
