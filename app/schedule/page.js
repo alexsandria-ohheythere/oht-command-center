@@ -1,10 +1,11 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import AuthShell from '../../components/AuthShell'
 import { createClient } from '../../lib/supabase'
 import { useRoles } from '../../lib/roles'
 import { fetchHolidays, getHolidayType, fmtHolidayDate } from '../../lib/holidays'
 import { getDailyRate, getBaseRate, HOLIDAY_PREMIUM, HOLIDAY_PAY_EFFECTIVE_FROM, round2 } from '../../lib/payroll'
+import { weekLoad, weekLoadText, isFullTime, FULL_TIME_WEEK_SHIFTS } from '../../lib/weekShifts'
 
 // Manpower cost row is admin-only (Alex, CJ) — HR has no Finance/Payroll access.
 const COST_VIEW_EMAILS = ['ohheythere.matcha@gmail.com', 'ohheythere.group@gmail.com']
@@ -232,7 +233,21 @@ export default function SchedulePage() {
     setApprovedLeaves(data||[])
   }
 
-  function showToast(icon,msg){setToast({icon,msg});setTimeout(()=>setToast(null),3500)}
+  const toastTimer = useRef(null)
+  function showToast(icon,msg,ms=3500){
+    clearTimeout(toastTimer.current)
+    setToast({icon,msg})
+    toastTimer.current=setTimeout(()=>setToast(null),ms)
+  }
+
+  // ── 5-shift week (Full-time): shifts + approved VL/SL/EL. Warns only, never blocks. ──
+  const weekIsos = weekDates.map(toISO)
+  const getLoad = (member, sched=schedules) => weekLoad(member, weekIsos, sched, approvedLeaves)
+  function overLimitNote(member, sched) {
+    if (!member) return ''
+    const load = getLoad(member, sched)
+    return load.over>0 ? `${member.first_name} ${member.last_name||''} is now at ${load.total}/${FULL_TIME_WEEK_SHIFTS} this week (${weekLoadText(load)}) — over the ${FULL_TIME_WEEK_SHIFTS}-shift limit for Full-time` : ''
+  }
 
   function isOnLeave(staffId,dayIdx,shiftId){
     const date=toISO(weekDates[dayIdx])
@@ -296,7 +311,9 @@ export default function SchedulePage() {
     const m=staff.find(x=>x.id===staffId)
     const sh=SHIFTS.find(x=>x.id===shiftType)
     const hNote = holidayNote(date)
-    showToast(hNote?'🎌':'✅',`${m?.first_name} → ${rowRole||sh?.label}${hNote}`)
+    const over = overLimitNote(m, [...schedules, newRow])
+    if (over) showToast('⚠️', over+hNote, 8000)
+    else showToast(hNote?'🎌':'✅',`${m?.first_name} → ${rowRole||sh?.label}${hNote}`)
   }
 
   async function removeAssignment(id) {
@@ -330,7 +347,9 @@ export default function SchedulePage() {
       const m=staff.find(x=>x.id===staffId)
       const sh=SHIFTS.find(x=>x.id===targetShift)
       const hNote = holidayNote(targetDate)
-      showToast(hNote?'🎌':'🔄',`${m?.first_name} moved to ${targetRole||sh?.label} · ${DAYS[targetDayIdx]}${hNote}`)
+      const over = overLimitNote(m, [...schedules.filter(s=>s.id!==old?.id), newRow])
+      if (over) showToast('⚠️', over+hNote, 8000)
+      else showToast(hNote?'🎌':'🔄',`${m?.first_name} moved to ${targetRole||sh?.label} · ${DAYS[targetDayIdx]}${hNote}`)
     }
   }
 
@@ -390,9 +409,16 @@ export default function SchedulePage() {
   // Shift requirement alert
   const requiredStaff = staff.filter(s=>s.min_shifts_per_week===5 && !LEADERSHIP_ROLES.includes(s.role) && (s.status||'').toLowerCase()!=='former')
   const shortfall = requiredStaff.map(s=>{
-    const count = getStaffWeekShifts(s.id)
+    const count = getLoad(s).total   // Full-time: approved VL/SL/EL days count toward the 5
     return {...s,count,missing:5-count}
   }).filter(s=>s.missing>0)
+
+  // Full-time staff over 5 this week (shifts + VL/SL/EL)
+  // (a full week of leave with no shifts isn't a scheduling problem, so it isn't flagged)
+  const overLimit = loading ? [] : staff
+    .filter(s=>isFullTime(s) && !LEADERSHIP_ROLES.includes(s.role) && (s.status||'').toLowerCase()!=='former')
+    .map(s=>({...s,load:getLoad(s)}))
+    .filter(s=>s.load.over>0 && s.load.shifts>0)
 
   // Critical role coverage check — flag any day missing Senior Barista or Executive Chef in AM/PM
   const CRITICAL_ROLES = ['Senior Barista', 'Executive Chef']
@@ -459,11 +485,27 @@ export default function SchedulePage() {
         </div>
       </div>
 
+      {/* OVER 5 SHIFTS (Full-time, VL/SL included) */}
+      {overLimit.length > 0 && (
+        <div style={{background:'#fdeaea',borderBottom:'1px solid #f5c6c6',padding:'7px 20px',display:'flex',alignItems:'center',gap:10,flexShrink:0,flexWrap:'wrap'}}>
+          <span>🚨</span>
+          <span style={{fontSize:11,fontWeight:700,color:'#c0392b',flexShrink:0}}>{overLimit.length} Full-time over {FULL_TIME_WEEK_SHIFTS} shifts (VL/SL included):</span>
+          <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+            {overLimit.map(s=>(
+              <span key={s.id} style={{background:'white',border:'1px solid #f5c6c6',borderRadius:7,padding:'2px 9px',fontSize:11,fontWeight:600,color:'var(--espresso)'}}>
+                {s.first_name} {s.last_name} <span style={{color:'#c0392b',fontFamily:"'DM Mono',monospace"}}>{s.load.total}/{FULL_TIME_WEEK_SHIFTS}</span>
+                <span style={{color:'var(--text-muted)',fontWeight:500}}> · {weekLoadText(s.load)}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* SHIFT ALERT */}
       {requiredStaff.length > 0 && (
         shortfall.length === 0 ? (
           <div style={{background:'var(--matcha-pale)',borderBottom:'1px solid var(--matcha)',padding:'7px 20px',display:'flex',alignItems:'center',gap:8,flexShrink:0}}>
-            <span>✅</span><span style={{fontSize:11,fontWeight:600,color:'var(--matcha-dark)'}}>All required staff have 5 shifts this week</span>
+            <span>✅</span><span style={{fontSize:11,fontWeight:600,color:'var(--matcha-dark)'}}>All required staff have at least 5 shifts this week (VL/SL included)</span>
           </div>
         ) : (
           <div style={{background:'#fef3e2',borderBottom:'1px solid #d4a84355',padding:'7px 20px',display:'flex',alignItems:'center',gap:10,flexShrink:0,flexWrap:'wrap'}}>
@@ -554,7 +596,8 @@ export default function SchedulePage() {
             {filteredStaff.map(s=>{
               const hrs=getStaffWeekHours(s.id)
               const shifts=getStaffWeekShifts(s.id)
-              const needsShifts=s.min_shifts_per_week===5
+              const load=getLoad(s)
+              const needsShifts=s.min_shifts_per_week===5||isFullTime(s)
               // Check if this staff has a day-off anywhere in the current week
               const hasDayOffThisWeek=dayOffsData.some(d=>{
                 if(d.staff_id!==s.id)return false
@@ -578,8 +621,9 @@ export default function SchedulePage() {
                     <div style={{flexShrink:0,textAlign:'right'}}>
                       {hrs>0&&<div style={{fontFamily:"'DM Mono',monospace",fontSize:9,color:'rgba(255,255,255,.6)'}}>{hrs}h</div>}
                       {needsShifts
-                        ? <div style={{fontSize:8,fontWeight:700,color:shifts>=5?'#7ab648':'#e8845a'}}>{shifts}/5</div>
+                        ? <div title={weekLoadText(load)} style={{fontSize:8,fontWeight:700,color:load.over>0?'#ff7b6b':load.total>=5?'#7ab648':'#e8845a'}}>{load.over>0?'⚠️ ':''}{load.total}/5</div>
                         : <div style={{fontSize:8,fontWeight:700,color:shifts>0?'rgba(255,255,255,.5)':'rgba(255,255,255,.3)'}}>{shifts} shift{shifts!==1?'s':''}</div>}
+                      {load.leaveDays>0&&<div style={{fontSize:8,fontWeight:700,color:'#9ec5f0'}}>{Object.entries(load.leave).map(([t,n])=>`${n} ${t}`).join(' ')}</div>}
                       {hasDayOffThisWeek&&<div style={{fontSize:8,fontWeight:700,color:'#f5a623'}}>📆 off</div>}
                     </div>
                   </div>
@@ -821,6 +865,11 @@ export default function SchedulePage() {
             <div style={{fontSize:12,color:'var(--text-muted)',lineHeight:1.6,marginBottom:16}}>
               Staff will be notified of their shifts for <strong>{fmtDate(weekDates[0])} – {fmtDate(weekDates[6])}</strong>.
             </div>
+            {overLimit.length>0&&(
+              <div style={{background:'#fdeaea',border:'1px solid #f5c6c6',borderRadius:10,padding:'9px 12px',marginBottom:12,fontSize:11,color:'#c0392b',lineHeight:1.6}}>
+                <strong>⚠️ Over {FULL_TIME_WEEK_SHIFTS} shifts (VL/SL included):</strong> {overLimit.map(s=>`${s.first_name} ${s.last_name||''} ${s.load.total}/${FULL_TIME_WEEK_SHIFTS} (${weekLoadText(s.load)})`).join(', ')}. You can still publish.
+              </div>
+            )}
             <div style={{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:10,padding:12,marginBottom:16,maxHeight:200,overflowY:'auto'}}>
               {[...new Set(schedules.map(s=>s.staff_id))].map(sid=>{
                 const m=staff.find(x=>x.id===sid); if(!m)return null
