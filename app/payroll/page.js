@@ -10,6 +10,7 @@ import { notifyOne } from '../../lib/notify'
 // Company the payment is made under — set per payslip (defaults to the staff member's company)
 const PAY_COMPANIES = ['OH HEY THERE Corp.','OHT Cafe','OHT Advertising Services']
 import ThirteenthMonthTab from '../../components/ThirteenthMonthTab'
+import IncentivesTab from '../../components/IncentivesTab'
 import PayrollExportModal from '../../components/PayrollExportModal'
 
 const peso = n => '₱' + (n || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -1508,7 +1509,7 @@ Heads up: already marked PAID — ${paidOnes.join(', ')}. The difference still n
 
         {/* Tabs */}
         <div style={{display:'flex',gap:4,marginBottom:16,borderBottom:'2px solid var(--border)'}}>
-          {[['summary','📊 Summary'],['timesheets','📋 Timesheets'],['payslips','🧾 Payslips'],['servicecharge','🍽️ Service Charge'],['payments','💵 Payment Status'],['adjustments',`⏱️ Adjustments${adjustmentRequests.filter(a=>a.status==='pending').length>0?` (${adjustmentRequests.filter(a=>a.status==='pending').length})`:''}`],['overtime',`⏰ Overtime${otRequests.filter(o=>o.status==='submitted').length>0?` (${otRequests.filter(o=>o.status==='submitted').length})`:''}`],['thirteenth','🎁 13th Month'],['audit','🔍 Accuracy Check']].map(([key,label])=>(
+          {[['summary','📊 Summary'],['timesheets','📋 Timesheets'],['payslips','🧾 Payslips'],['servicecharge','🍽️ Service Charge'],['incentives','⭐ Incentives'],['payments','💵 Payment Status'],['adjustments',`⏱️ Adjustments${adjustmentRequests.filter(a=>a.status==='pending').length>0?` (${adjustmentRequests.filter(a=>a.status==='pending').length})`:''}`],['overtime',`⏰ Overtime${otRequests.filter(o=>o.status==='submitted').length>0?` (${otRequests.filter(o=>o.status==='submitted').length})`:''}`],['thirteenth','🎁 13th Month'],['audit','🔍 Accuracy Check']].map(([key,label])=>(
             <button key={key} onClick={()=>setTab(key)} style={{background:'transparent',border:'none',borderBottom:tab===key?'2px solid var(--matcha)':'2px solid transparent',marginBottom:-2,padding:'9px 16px',fontSize:12,fontWeight:tab===key?700:500,color:tab===key?'var(--matcha-dark)':'var(--text-muted)',cursor:'pointer',fontFamily:"'DM Sans',sans-serif"}}>{label}</button>
           ))}
         </div>
@@ -1794,7 +1795,7 @@ Heads up: already marked PAID — ${paidOnes.join(', ')}. The difference still n
               {(() => { const lateRows = payrollRows.filter(r => r.lateFix); if (!lateRows.length) return null; const lt = round2(lateRows.reduce((t, r) => t + r.lateFix.delta, 0)); return (<div style={{display:'flex',alignItems:'center',gap:12,flexWrap:'wrap',background:'#fff8e6',border:'1px solid #e8c96a',borderRadius:11,padding:'10px 14px',marginBottom:12,fontSize:12,color:'#7a5a00'}}><span style={{flex:1,minWidth:220}}>⏱️ <b>Late minutes don't match the timesheet on {lateRows.length} saved payslip{lateRows.length===1?'':'s'}</b> ({lateRows.map(r => `${r.staff.first_name} ${r.lateFix.oldMins}m → ${r.lateFix.totalLateMins}m`).join(', ')}) — net pay {lt >= 0 ? '+' : ''}{peso(lt)} total.<span style={{display:'block',fontSize:10,opacity:0.85}}>Compared against the uploaded timesheet with approved adjustments applied. Fixing updates the payslip, PDF and Staff Portal.</span></span><button onClick={()=>applyLateFixToSaved(lateRows)} style={{background:'var(--matcha-dark)',color:'white',border:'none',borderRadius:8,padding:'7px 14px',fontSize:11,fontWeight:700,cursor:'pointer',whiteSpace:'nowrap'}}>Fix late minutes</button></div>) })()}<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(300px,1fr))',gap:14}}>
                 {payrollRows.filter(r=>{
                   const scheduledCount = schedules.filter(s=>s.staff_id===r.staff.id).length
-                  return r.pay.daysWorked>0 || scheduledCount>0
+                  return r.pay.daysWorked>0 || scheduledCount>0 || (parseFloat(r.saved?.net_pay)||0)>0   // paid only commission / service charge
                 }).map(r=>{
                   const tsKey = tsSource ? Object.keys(tsSource).find(k=>matchStaff([r.staff], tsSource[k].lastName, tsSource[k].firstName)!==undefined) : null
                   const tsForStaff = tsKey ? tsSource[tsKey] : null
@@ -1902,7 +1903,7 @@ Heads up: already marked PAID — ${paidOnes.join(', ')}. The difference still n
                             already folded into Basic (extra hours) and Late (late-minutes correction) above. */}
                         {[['Incentives','incentives',incentives],['Overtime','overtime',overtime]].map(([label,field,val])=>(
                           <div key={field} style={{display:'flex',justifyContent:'space-between',alignItems:'center',fontSize:10,padding:'2px 0',color:'var(--text-muted)'}}>
-                            <span>{label}</span>
+                            <span>{label}{field==='incentives' && isLocked && (parseFloat(r.saved.commission)||0)>0 && <span style={{fontSize:9}}> (incl. {peso(Math.min(parseFloat(r.saved.commission)||0, incentives))} commission)</span>}</span>
                             {isLocked
                               ? (field==='incentives' ? <input type="number" key={`inc-${r.saved.id}-${r.saved.incentives||0}`} defaultValue={(parseFloat(r.saved.incentives)||0) || ''} placeholder="0" onBlur={e=>saveIncentives(r.saved, e.target.value)} onKeyDown={e=>{ if (e.key==='Enter') e.currentTarget.blur() }} title="Type an amount and press Enter (or click away) to save" style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none',color:'var(--matcha-dark)'}}/> : <span style={{fontFamily:"'DM Mono',monospace",color:'var(--matcha-dark)'}}>{peso(val)}</span>)
                               : <input type="number" value={adj[field]??''} placeholder="0" onChange={e=>setAdj(field,e.target.value)} style={{width:78,textAlign:'right',fontFamily:"'DM Mono',monospace",fontSize:10,border:'1px solid var(--border)',borderRadius:5,padding:'2px 5px',outline:'none'}}/>}
@@ -2520,6 +2521,10 @@ Heads up: already marked PAID — ${paidOnes.join(', ')}. The difference still n
               )}
             </div>
           </div>
+        )}
+
+        {tab==='incentives' && (
+          <IncentivesTab supabase={supabase} staff={staff} selectedCutoff={selectedCutoff} savedRuns={savedRuns} setSavedRuns={setSavedRuns} setAdjustments={setAdjustments} showToast={showToast} peso={peso}/>
         )}
 
         {tab==='thirteenth' && (
