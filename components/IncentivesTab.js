@@ -1,10 +1,12 @@
 'use client'
 import React, { useState, useEffect, useMemo, useRef } from 'react'
-import { commissionFor, splitIncentives, applyCommission } from '../lib/incentives'
+import { commissionFor, splitIncentives, applyCommission, entryCommission } from '../lib/incentives'
+import CeremonyEntries from './CeremonyEntries'
 
 // Incentives tab (Payroll page): commission for Ceremony products sold by the team.
 // 1) Products: each has a price and a commission (₱ per piece, or % of the price).
 // 2) Calculator: type how many each person sold in the selected cutoff.
+//    Approved Staff Portal entries (CeremonyEntries.js) are added on top of the typed counts.
 // 3) Apply: puts the commission in the payslip's Incentives. Amounts typed there by hand are kept.
 
 const num = v => parseFloat(v) || 0
@@ -16,6 +18,7 @@ const sameRate = (a, b) => num(a.price) === num(b.price) && a.commission_type ==
 export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRuns, setSavedRuns, setAdjustments, showToast, peso }) {
   const [products, setProducts] = useState([])
   const [sales, setSales]       = useState([])
+  const [entries, setEntries]   = useState([])     // approved staff entries paid on this cutoff
   const [loading, setLoading]   = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [form, setForm]         = useState(EMPTY)
@@ -30,15 +33,16 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
 
   async function load() {
     const cutoffId = selectedCutoff.id
-    setLoading(true); setSales([])
-    const [p, s] = await Promise.all([
+    setLoading(true); setSales([]); setEntries([])
+    const [p, s, e] = await Promise.all([
       supabase.from('incentive_products').select('*').order('name'),
       supabase.from('incentive_sales').select('*').eq('cutoff_id', cutoffId),
+      supabase.from('ceremony_sales_entries').select('*, staff(first_name,last_name), ceremony_sales_items(*)').eq('status', 'approved').eq('pay_cutoff_id', cutoffId).order('sale_date'),
     ])
     if (cutoffRef.current !== cutoffId) return   // another cutoff was picked meanwhile
-    const err = p.error || s.error
+    const err = p.error || s.error || e.error
     setLoadError(err ? err.message : null)
-    setProducts(p.data || []); setSales(s.data || [])
+    setProducts(p.data || []); setSales(s.data || []); setEntries(e.data || [])
     setLoading(false)
   }
 
@@ -115,20 +119,22 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
   }
 
   // Calculator rows
-  const columns = products.filter(p => p.is_active || sales.some(s => s.product_id === p.id))
+  const columns = products.filter(p => p.is_active || sales.some(s => s.product_id === p.id) || entries.some(e => e.ceremony_sales_items.some(x => x.product_id === p.id)))
+  const entryQty = (productId, staffId) => entries.filter(e => !staffId || e.staff_id === staffId).reduce((t, e) => t + e.ceremony_sales_items.filter(x => x.product_id === productId).reduce((n, x) => n + x.qty, 0), 0)
   const rows = useMemo(() => staff
     .filter(s => !NOT_STAFF.has(`${s.first_name || ''} ${s.last_name || ''}`.trim().toLowerCase()))
     .map(s => {
       const mine = sales.filter(x => x.staff_id === s.id)
       const run = savedRuns.find(r => r.staff_id === s.id && String(r.cutoff_id) === String(selectedCutoff.id))
-      const commission = r2(mine.reduce((t, x) => t + commissionFor(x, x.qty), 0))
+      const commission = r2(mine.reduce((t, x) => t + commissionFor(x, x.qty), 0) + entries.filter(e => e.staff_id === s.id).reduce((t, e) => t + entryCommission(e), 0))
       const split = splitIncentives(run)
-      return { s, run, commission, ...split, pieces: mine.reduce((t, x) => t + x.qty, 0), changed: !!run && split.applied !== commission }
+      return { s, run, commission, ...split, changed: !!run && split.applied !== commission }
     })
     .sort((a, b) => `${a.s.last_name} ${a.s.first_name}`.localeCompare(`${b.s.last_name} ${b.s.first_name}`)),
-    [staff, sales, savedRuns, selectedCutoff.id])
+    [staff, sales, entries, savedRuns, selectedCutoff.id])
   const toApply = rows.filter(r => r.changed)
   const total = r2(rows.reduce((t, r) => t + r.commission, 0))
+  const notListed = [...new Set(entries.filter(e => !rows.some(r => r.s.id === e.staff_id)).map(e => `${e.staff?.first_name || ''} ${e.staff?.last_name || ''}`.trim() || 'Unknown staff'))]
   const noPayslip = rows.filter(r => !r.run && r.commission > 0)
   const nameOf = s => `${s.first_name || ''} ${s.last_name || ''}`.trim()
 
@@ -175,7 +181,7 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
   if (loading) return <div style={{ ...card, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>Loading incentives…</div>
   if (loadError) return (
     <div style={{ ...card, fontSize: 12, color: '#c0392b' }}>
-      <b>Couldn't load incentives.</b> If this is the first time opening this tab, run <b>incentives_setup.sql</b> in Supabase, then reload.
+      <b>Couldn't load incentives.</b> If this is the first time opening this tab, run <b>incentives_setup.sql</b> and <b>ceremony_sales_setup.sql</b> in Supabase, then reload.
       <div style={{ ...mono, fontSize: 10, marginTop: 6 }}>{loadError}</div>
     </div>
   )
@@ -185,11 +191,13 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
 
   return (
     <div>
+      <CeremonyEntries supabase={supabase} selectedCutoff={selectedCutoff} products={products} approved={entries} onChanged={load} showToast={showToast} peso={peso} />
+
       <div style={card}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
           <div style={{ flex: 1, minWidth: 220 }}>
             <div style={{ fontWeight: 700, fontSize: 14 }}>Ceremony commission, {selectedCutoff.label}</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>Type how many pieces each person sold. Counts save by themselves; payslips change only when you click Apply.</div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>Approved staff entries are added by themselves, shown as “+2 staff entry”. Type a count only for sales that staff did not enter. Payslips change only when you click Apply.</div>
           </div>
           <div style={{ textAlign: 'right' }}>
             <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Total commission</div>
@@ -201,6 +209,7 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
         </div>
 
         {noPayslip.length > 0 && <div style={notice}>No saved payslip yet for {noPayslip.map(r => r.s.first_name).join(', ')}. Your counts are kept: upload the timesheet, click Save Payroll, then come back and Apply.</div>}
+        {notListed.length > 0 && <div style={notice}>{notListed.join(', ')}: approved sales are paid on this cutoff, but they are not on its payroll, so nothing is applied for them.</div>}
         {outdated.length > 0 && (
           <div style={{ ...notice, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ flex: 1, minWidth: 220 }}>{outdated.length} count(s) here use an older price or commission.</span>
@@ -237,6 +246,7 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
                             aria-label={`${p.name} sold by ${nameOf(r.s)}`}
                             onBlur={e => saveQty(r.s.id, p, e.target)} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
                             style={{ ...input, ...mono, width: 64, textAlign: 'center', padding: '6px' }} />
+                          {entryQty(p.id, r.s.id) > 0 && <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--matcha-dark)', marginTop: 3, whiteSpace: 'nowrap' }}>+{entryQty(p.id, r.s.id)} staff entry</div>}
                         </td>
                       )
                     })}
@@ -256,7 +266,7 @@ export default function IncentivesTab({ supabase, staff, selectedCutoff, savedRu
               <tfoot>
                 <tr>
                   <td style={{ ...td, ...sticky, background: 'var(--surface)', fontWeight: 700 }}>Pieces sold</td>
-                  {columns.map(p => <td key={p.id} style={{ ...td, ...mono, background: 'var(--surface)', textAlign: 'center', fontWeight: 700 }}>{sales.filter(s => s.product_id === p.id).reduce((t, s) => t + s.qty, 0)}</td>)}
+                  {columns.map(p => <td key={p.id} style={{ ...td, ...mono, background: 'var(--surface)', textAlign: 'center', fontWeight: 700 }}>{sales.filter(s => s.product_id === p.id).reduce((t, s) => t + s.qty, 0) + entryQty(p.id)}</td>)}
                   <td style={{ ...td, ...mono, ...right, background: 'var(--surface)', fontWeight: 700 }}>{peso(total)}</td>
                   <td colSpan={2} style={{ ...td, background: 'var(--surface)' }}></td>
                 </tr>
